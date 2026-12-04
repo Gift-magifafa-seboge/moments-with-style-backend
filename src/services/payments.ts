@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { ResultSetHeader, RowDataPacket } from "mysql2";
+import type { RowDataPacket } from "mysql2";
+import type { Pool, PoolConnection } from "mysql2/promise";
 import { pool } from "../config/database";
 import { HttpError } from "../http/errors";
 import { pagePayload, readPage } from "../http/pagination";
@@ -45,7 +46,7 @@ function toItem(row: RowDataPacket) {
     remainingBalance: row.remainingBalance === null ? null : Number(row.remainingBalance),
     status: row.status ? String(row.status) : null,
     rawStatus: null,
-    paymentMethod: row.paymentMethod ? String(row.paymentMethod) : null,
+    paymentMethod: row.paymentMethod ? String(row.paymentMethod).toLowerCase() : null,
     paymentType: row.paymentType ? String(row.paymentType) : null,
     paymentDate: row.paymentDate ? String(row.paymentDate) : null,
   };
@@ -92,8 +93,11 @@ export async function markDepositReceived(bookingId: string) {
   if (!payment) throw new HttpError(404, "No deposit payment was found for this booking.");
 
   if (String(payment.status) === "verified") {
+    const status = await confirmPaidDeposit(bookingId);
+    if (!status) throw new HttpError(404, "Booking not found");
     return {
       ok: true,
+      status,
       paymentStatus: "deposit_received" as const,
       message: "Deposit was already marked received.",
     };
@@ -103,13 +107,11 @@ export async function markDepositReceived(bookingId: string) {
   }
 
   const connection = await pool.getConnection();
+  let status: string | null = null;
   try {
     await connection.beginTransaction();
-    const [bookingUpdate] = await connection.query<ResultSetHeader>(
-      "UPDATE bookings SET payment_status = 'deposit_received' WHERE id = ?",
-      [bookingId],
-    );
-    if (bookingUpdate.affectedRows === 0) throw new HttpError(404, "Booking not found");
+    status = await confirmPaidDeposit(bookingId, connection);
+    if (!status) throw new HttpError(404, "Booking not found");
     await connection.query("UPDATE payments SET record_status = 'verified' WHERE id = ?", [
       payment.id,
     ]);
@@ -127,20 +129,61 @@ export async function markDepositReceived(bookingId: string) {
 
   return {
     ok: true,
+    status,
     paymentStatus: "deposit_received" as const,
     message: "Deposit marked received.",
   };
+}
+
+async function confirmPaidDeposit(bookingId: string, connection: Pool | PoolConnection = pool) {
+  await connection.query(
+    `UPDATE bookings
+     SET payment_status = 'deposit_received',
+         status = IF(status = 'awaiting_deposit', 'confirmed', status)
+     WHERE id = ?`,
+    [bookingId],
+  );
+  const [rows] = await connection.query<RowDataPacket[]>(
+    "SELECT status FROM bookings WHERE id = ?",
+    [bookingId],
+  );
+  return rows[0] ? String(rows[0].status) : null;
 }
 
 export async function getPayment(id: string) {
   const [rows] = await pool.query<RowDataPacket[]>(`${PAYMENT_SELECT} WHERE pay.id = ?`, [id]);
   const row = rows[0];
   if (!row) throw new HttpError(404, "Payment not found");
+  const [activity] = await pool.query<RowDataPacket[]>(
+    `SELECT id, label, created_at AS createdAt
+     FROM booking_activity
+     WHERE booking_id = ?
+     ORDER BY created_at`,
+    [row.bookingId],
+  );
+  const verified = String(row.status) === "verified";
   return {
     ...toItem(row),
     clientPhone: row.clientPhone ? String(row.clientPhone) : null,
-    notes: null,
-    proof: null,
-    history: null,
+    notes: verified
+      ? "The client sends proof by email. No proof file is stored."
+      : null,
+    proof: verified
+      ? {
+          status: "verified",
+          submittedAt: row.paymentDate ? String(row.paymentDate) : null,
+          amountSubmitted: row.amountPaid === null ? null : Number(row.amountPaid),
+          fileUrl: null,
+          fileName: null,
+          contentType: null,
+        }
+      : null,
+    history: activity.map((item) => ({
+      id: String(item.id),
+      label: String(item.label),
+      createdAt: String(item.createdAt),
+      actor: null,
+      amount: null,
+    })),
   };
 }
