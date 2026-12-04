@@ -1,0 +1,30 @@
+import fs from "node:fs";
+import path from "node:path";
+import mysql from "mysql2/promise";
+import { env } from "../config/env";
+
+async function migrate(): Promise<void> {
+  const connection = await mysql.createConnection({
+    host: env.db.host,
+    port: env.db.port,
+    user: env.db.user,
+    password: env.db.password,
+    multipleStatements: true,
+  });
+
+  await connection.query(
+    `CREATE DATABASE IF NOT EXISTS \`${env.db.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+  );
+  await connection.query(`USE \`${env.db.database}\``);
+
+  const schemaPath = path.join(__dirname, "schema.sql");
+  const schema = fs.readFileSync(schemaPath, "utf8");
+  await connection.query(schema);
+  await connection.end();
+  console.log(`Migrated ${env.db.database}`);
+}
+
+migrate().catch((error: unknown) => {
+  console.error(error);
+  process.exit(1);
+});

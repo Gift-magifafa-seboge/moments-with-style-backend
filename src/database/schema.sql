@@ -1,0 +1,122 @@
+CREATE TABLE IF NOT EXISTS packages (
+  id VARCHAR(16) PRIMARY KEY,
+  name VARCHAR(80) NOT NULL,
+  price_zar INT NOT NULL,
+  duration_minutes INT NOT NULL,
+  photo_count INT NOT NULL,
+  outfits INT NOT NULL,
+  backgrounds INT NOT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1
+);
+
+INSERT INTO packages (id, name, price_zar, duration_minutes, photo_count, outfits, backgrounds)
+VALUES
+  ('1', 'Package 1', 850, 20, 7, 1, 1),
+  ('2', 'Package 2', 1000, 30, 12, 2, 2),
+  ('3', 'Package 3', 1300, 45, 16, 3, 3),
+  ('4', 'Package 4', 1650, 60, 20, 4, 4),
+  ('5', 'Package 5', 2000, 75, 25, 5, 5)
+ON DUPLICATE KEY UPDATE
+  name = VALUES(name),
+  price_zar = VALUES(price_zar),
+  duration_minutes = VALUES(duration_minutes),
+  photo_count = VALUES(photo_count),
+  outfits = VALUES(outfits),
+  backgrounds = VALUES(backgrounds);
+
+CREATE TABLE IF NOT EXISTS photographers (
+  id CHAR(36) PRIMARY KEY,
+  full_name VARCHAR(120) NOT NULL,
+  email VARCHAR(160) NULL,
+  phone VARCHAR(40) NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS clients (
+  id CHAR(36) PRIMARY KEY,
+  full_name VARCHAR(160) NOT NULL,
+  email VARCHAR(160) NOT NULL,
+  phone VARCHAR(40) NOT NULL,
+  notes TEXT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS bookings (
+  id CHAR(36) PRIMARY KEY,
+  reference VARCHAR(32) NOT NULL UNIQUE,
+  client_id CHAR(36) NOT NULL,
+  package_id VARCHAR(16) NOT NULL,
+  photographer_id CHAR(36) NULL,
+  shoot_date DATE NOT NULL,
+  shoot_time TIME NULL,
+  duration_minutes INT NOT NULL,
+  buffer_minutes INT NOT NULL DEFAULT 15,
+  status ENUM(
+    'pending_approval',
+    'awaiting_deposit',
+    'confirmed',
+    'cancelled',
+    'rejected',
+    'completed'
+  ) NOT NULL DEFAULT 'pending_approval',
+  payment_status ENUM(
+    'unpaid',
+    'deposit_pending',
+    'deposit_received',
+    'paid_in_full',
+    'unknown'
+  ) NOT NULL DEFAULT 'deposit_pending',
+  total_amount INT NOT NULL,
+  deposit_amount INT NOT NULL,
+  remaining_balance INT NOT NULL,
+  customer_notes TEXT NULL,
+  timezone VARCHAR(64) NOT NULL DEFAULT 'Africa/Johannesburg',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_bookings_client FOREIGN KEY (client_id) REFERENCES clients(id),
+  CONSTRAINT fk_bookings_package FOREIGN KEY (package_id) REFERENCES packages(id),
+  CONSTRAINT fk_bookings_photographer FOREIGN KEY (photographer_id) REFERENCES photographers(id)
+);
+
+CREATE TABLE IF NOT EXISTS booking_attendees (
+  id CHAR(36) PRIMARY KEY,
+  booking_id CHAR(36) NOT NULL,
+  name VARCHAR(160) NOT NULL,
+  CONSTRAINT fk_attendees_booking FOREIGN KEY (booking_id) REFERENCES bookings(id)
+);
+
+CREATE TABLE IF NOT EXISTS booking_activity (
+  id CHAR(36) PRIMARY KEY,
+  booking_id CHAR(36) NOT NULL,
+  label VARCHAR(200) NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_activity_booking FOREIGN KEY (booking_id) REFERENCES bookings(id)
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id CHAR(36) PRIMARY KEY,
+  reference VARCHAR(32) NOT NULL UNIQUE,
+  booking_id CHAR(36) NOT NULL,
+  amount INT NOT NULL,
+  currency CHAR(3) NOT NULL DEFAULT 'ZAR',
+  record_status ENUM('pending', 'proof_submitted', 'verified', 'rejected') NOT NULL DEFAULT 'pending',
+  method VARCHAR(40) NULL,
+  payment_type VARCHAR(40) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_payments_booking FOREIGN KEY (booking_id) REFERENCES bookings(id)
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id CHAR(36) PRIMARY KEY,
+  title VARCHAR(200) NOT NULL,
+  message TEXT NOT NULL,
+  type VARCHAR(80) NULL,
+  category VARCHAR(40) NULL,
+  booking_id CHAR(36) NULL,
+  is_read TINYINT(1) NOT NULL DEFAULT 0,
+  delivery_status VARCHAR(40) NULL,
+  channel VARCHAR(40) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_notifications_booking FOREIGN KEY (booking_id) REFERENCES bookings(id)
+);

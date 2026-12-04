@@ -1,0 +1,191 @@
+import { Router } from "express";
+import { asyncHandler } from "../http/asyncHandler";
+import { daySlots, monthAvailability } from "../services/availability";
+import {
+  approveBooking,
+  assignPhotographer,
+  createPublicBooking,
+  getBooking,
+  listBookings,
+  listCalendarEvents,
+  setBookingStatus,
+} from "../services/bookings";
+import { getClient, listClients } from "../services/clients";
+import { getNotification, listNotifications, notificationSummary } from "../services/notifications";
+import { overviewMetrics, recentBookings, upcomingSessions } from "../services/overview";
+import { getPayment, listPayments, paymentSummary } from "../services/payments";
+import {
+  createPhotographer,
+  getPhotographer,
+  listPhotographers,
+  updatePhotographer,
+} from "../services/photographers";
+
+const router = Router();
+
+router.post(
+  "/bookings",
+  asyncHandler(async (req, res) => {
+    res.status(201).json(await createPublicBooking(req.body));
+  }),
+);
+
+router.get(
+  "/availability",
+  asyncHandler(async (req, res) => {
+    res.json(
+      await monthAvailability(String(req.query.month ?? ""), String(req.query.packageId ?? "")),
+    );
+  }),
+);
+router.get(
+  "/availability/slots",
+  asyncHandler(async (req, res) => {
+    res.json(
+      await daySlots(String(req.query.date ?? ""), String(req.query.packageId ?? "")),
+    );
+  }),
+);
+
+router.get(
+  "/admin/bookings",
+  asyncHandler(async (req, res) => {
+    res.json(await listBookings(req.query as Record<string, unknown>));
+  }),
+);
+router.get(
+  "/admin/bookings/:id",
+  asyncHandler(async (req, res) => {
+    res.json(await getBooking(String(req.params.id)));
+  }),
+);
+router.post(
+  "/admin/bookings/:id/approve",
+  asyncHandler(async (req, res) => {
+    res.json(await approveBooking(String(req.params.id)));
+  }),
+);
+router.post(
+  "/admin/bookings/:id/reject",
+  asyncHandler(async (req, res) => {
+    res.json(await setBookingStatus(String(req.params.id), "rejected"));
+  }),
+);
+router.post(
+  "/admin/bookings/:id/cancel",
+  asyncHandler(async (req, res) => {
+    res.json(await setBookingStatus(String(req.params.id), "cancelled"));
+  }),
+);
+router.post(
+  "/admin/bookings/:id/assign-photographer",
+  asyncHandler(async (req, res) => {
+    res.json(
+      await assignPhotographer(String(req.params.id), String(req.body?.photographerId ?? "")),
+    );
+  }),
+);
+
+router.get(
+  "/dashboard/overview",
+  asyncHandler(async (_req, res) => {
+    res.json(await overviewMetrics());
+  }),
+);
+router.get(
+  "/dashboard/overview/recent-bookings",
+  asyncHandler(async (_req, res) => {
+    res.json(await recentBookings());
+  }),
+);
+router.get(
+  "/dashboard/overview/upcoming-sessions",
+  asyncHandler(async (_req, res) => {
+    res.json(await upcomingSessions());
+  }),
+);
+
+router.get(
+  "/admin/calendar/events",
+  asyncHandler(async (req, res) => {
+    res.json(await listCalendarEvents(req.query as Record<string, unknown>));
+  }),
+);
+
+router.get(
+  "/admin/clients",
+  asyncHandler(async (req, res) => {
+    res.json(await listClients(req.query as Record<string, unknown>));
+  }),
+);
+router.get(
+  "/admin/clients/:id",
+  asyncHandler(async (req, res) => {
+    res.json(await getClient(String(req.params.id)));
+  }),
+);
+
+router.post(
+  "/admin/photographers",
+  asyncHandler(async (req, res) => {
+    res.status(201).json(await createPhotographer(req.body));
+  }),
+);
+router.get(
+  "/admin/photographers",
+  asyncHandler(async (req, res) => {
+    res.json(await listPhotographers(req.query as Record<string, unknown>));
+  }),
+);
+router.patch(
+  "/admin/photographers/:id",
+  asyncHandler(async (req, res) => {
+    res.json(await updatePhotographer(String(req.params.id), req.body));
+  }),
+);
+router.get(
+  "/admin/photographers/:id",
+  asyncHandler(async (req, res) => {
+    res.json(await getPhotographer(String(req.params.id)));
+  }),
+);
+
+router.get(
+  "/admin/payments/summary",
+  asyncHandler(async (_req, res) => {
+    res.json(await paymentSummary());
+  }),
+);
+router.get(
+  "/admin/payments",
+  asyncHandler(async (req, res) => {
+    res.json(await listPayments(req.query as Record<string, unknown>));
+  }),
+);
+router.get(
+  "/admin/payments/:id",
+  asyncHandler(async (req, res) => {
+    res.json(await getPayment(String(req.params.id)));
+  }),
+);
+
+router.get(
+  "/admin/notifications/summary",
+  asyncHandler(async (_req, res) => {
+    res.json(await notificationSummary());
+  }),
+);
+router.get(
+  "/admin/notifications",
+  asyncHandler(async (req, res) => {
+    res.json(await listNotifications(req.query as Record<string, unknown>));
+  }),
+);
+router.get(
+  "/admin/notifications/:id",
+  asyncHandler(async (req, res) => {
+    res.json(await getNotification(String(req.params.id)));
+  }),
+);
+
+export default router;

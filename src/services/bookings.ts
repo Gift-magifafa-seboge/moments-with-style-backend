@@ -1,0 +1,502 @@
+import { randomUUID } from "node:crypto";
+import type { ResultSetHeader, RowDataPacket } from "mysql2";
+import { pool } from "../config/database";
+import { env } from "../config/env";
+import { HttpError } from "../http/errors";
+import { sendEmail } from "./mailer";
+import {
+  MAX_FREE_ATTENDEES,
+  SESSION_BUFFER_MINUTES,
+  STUDIO_CLOSE_MINUTES,
+  STUDIO_OPEN_MINUTES,
+  STUDIO_TIMEZONE,
+  depositAmount,
+  isSunday,
+  parseTimeToMinutes,
+  todayInJohannesburg,
+} from "../studio/rules";
+
+const BOOKING_SELECT = `
+  SELECT
+    b.id,
+    b.reference,
+    c.full_name AS customerName,
+    c.email AS customerEmail,
+    c.phone AS customerPhone,
+    b.package_id AS packageId,
+    p.name AS packageName,
+    b.shoot_date AS shootDate,
+    TIME_FORMAT(b.shoot_time, '%H:%i') AS shootTime,
+    b.duration_minutes AS durationMinutes,
+    b.buffer_minutes AS bufferMinutes,
+    b.status,
+    b.payment_status AS paymentStatus,
+    ph.full_name AS photographerName,
+    b.photographer_id AS photographerId,
+    b.total_amount AS totalAmount,
+    b.deposit_amount AS depositAmount,
+    b.remaining_balance AS remainingBalance,
+    b.customer_notes AS customerNotes,
+    b.created_at AS createdAt,
+    b.updated_at AS updatedAt
+  FROM bookings b
+  JOIN clients c ON c.id = b.client_id
+  JOIN packages p ON p.id = b.package_id
+  LEFT JOIN photographers ph ON ph.id = b.photographer_id
+`;
+
+export type BookingRow = RowDataPacket & {
+  id: string;
+  reference: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  packageId: string;
+  packageName: string;
+  shootDate: string;
+  shootTime: string | null;
+  durationMinutes: number;
+  bufferMinutes: number;
+  status: string;
+  paymentStatus: string;
+  photographerName: string | null;
+  photographerId: string | null;
+  totalAmount: number;
+  depositAmount: number;
+  remainingBalance: number;
+  customerNotes: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+function toListItem(row: BookingRow) {
+  return {
+    id: row.id,
+    reference: row.reference,
+    customerName: row.customerName,
+    customerEmail: row.customerEmail,
+    customerPhone: row.customerPhone,
+    packageId: row.packageId,
+    packageName: row.packageName,
+    shootDate: String(row.shootDate).slice(0, 10),
+    shootTime: row.shootTime,
+    status: row.status,
+    paymentStatus: row.paymentStatus,
+    photographerName: row.photographerName,
+    photographerId: row.photographerId,
+    totalAmount: Number(row.totalAmount),
+    depositAmount: Number(row.depositAmount),
+    remainingBalance: Number(row.remainingBalance),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export async function listBookings(query: Record<string, unknown>) {
+  const where: string[] = [];
+  const params: unknown[] = [];
+  const q = typeof query.q === "string" ? query.q.trim() : "";
+  if (q) {
+    where.push(
+      "(c.full_name LIKE ? OR c.email LIKE ? OR c.phone LIKE ? OR b.reference LIKE ?)",
+    );
+    const like = `%${q}%`;
+    params.push(like, like, like, like);
+  }
+  if (typeof query.status === "string" && query.status && query.status !== "all") {
+    where.push("b.status = ?");
+    params.push(query.status);
+  }
+  if (typeof query.packageId === "string" && query.packageId && query.packageId !== "all") {
+    where.push("b.package_id = ?");
+    params.push(query.packageId);
+  }
+  if (
+    typeof query.photographerId === "string" &&
+    query.photographerId &&
+    query.photographerId !== "all"
+  ) {
+    where.push("b.photographer_id = ?");
+    params.push(query.photographerId);
+  }
+  if (typeof query.dateFrom === "string" && query.dateFrom) {
+    where.push("b.shoot_date >= ?");
+    params.push(query.dateFrom);
+  }
+  if (typeof query.dateTo === "string" && query.dateTo) {
+    where.push("b.shoot_date <= ?");
+    params.push(query.dateTo);
+  }
+
+  const sql = `${BOOKING_SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY b.shoot_date, b.shoot_time`;
+  const [rows] = await pool.query<BookingRow[]>(sql, params);
+  return rows.map(toListItem);
+}
+
+export async function getBooking(id: string) {
+  const [rows] = await pool.query<BookingRow[]>(`${BOOKING_SELECT} WHERE b.id = ?`, [id]);
+  const row = rows[0];
+  if (!row) throw new HttpError(404, "Booking not found");
+
+  const [attendees] = await pool.query<RowDataPacket[]>(
+    "SELECT name FROM booking_attendees WHERE booking_id = ? ORDER BY name",
+    [id],
+  );
+  const [activity] = await pool.query<RowDataPacket[]>(
+    "SELECT id, label, created_at AS createdAt FROM booking_activity WHERE booking_id = ? ORDER BY created_at",
+    [id],
+  );
+
+  return {
+    ...toListItem(row),
+    customerNotes: row.customerNotes ?? undefined,
+    attendees: attendees.map((item) => ({ name: String(item.name) })),
+    activity: activity.map((item) => ({
+      id: String(item.id),
+      label: String(item.label),
+      createdAt: String(item.createdAt),
+    })),
+  };
+}
+
+type PublicBookingBody = {
+  packageId?: string;
+  date?: string;
+  time?: string | null;
+  customer?: { fullName?: string; email?: string; phone?: string; notes?: string };
+  attendees?: { name?: string }[];
+  acceptedPolicies?: boolean;
+  timezone?: string;
+};
+
+export async function createPublicBooking(body: PublicBookingBody) {
+  if (!body.packageId || !/^\d{4}-\d{2}-\d{2}$/.test(body.date ?? "")) {
+    throw new HttpError(400, "Package and a valid shoot date are required");
+  }
+  if (!body.acceptedPolicies) {
+    throw new HttpError(400, "Studio policies must be accepted");
+  }
+  const customer = body.customer;
+  if (!customer?.fullName?.trim() || !customer.email?.trim() || !customer.phone?.trim()) {
+    throw new HttpError(400, "Customer name, email, and phone are required");
+  }
+  if (isSunday(body.date!)) {
+    throw new HttpError(400, "The studio is closed on Sundays");
+  }
+  if (body.date! < todayInJohannesburg()) {
+    throw new HttpError(400, "The shoot date is in the past");
+  }
+
+  const [packages] = await pool.query<RowDataPacket[]>(
+    "SELECT id, name, price_zar, duration_minutes FROM packages WHERE id = ? AND is_active = 1",
+    [body.packageId],
+  );
+  const pkg = packages[0];
+  if (!pkg) throw new HttpError(400, "Unknown package");
+
+  const duration = Number(pkg.duration_minutes);
+  const start = body.time ? parseTimeToMinutes(body.time) : null;
+  if (body.time && start === null) throw new HttpError(400, "Time must be HH:mm");
+  if (start !== null) {
+    if (start < STUDIO_OPEN_MINUTES || start + duration > STUDIO_CLOSE_MINUTES) {
+      throw new HttpError(400, "That time is outside studio hours (08:00–17:00)");
+    }
+    const free = await slotIsFree(body.date!, start, duration);
+    if (!free) throw new HttpError(409, "That time is no longer available");
+  }
+
+  const names = (body.attendees ?? [])
+    .map((person) => person.name?.trim())
+    .filter((name): name is string => Boolean(name));
+  if (names.length > MAX_FREE_ATTENDEES) {
+    throw new HttpError(400, `A booking can include up to ${MAX_FREE_ATTENDEES} guests`);
+  }
+
+  const total = Number(pkg.price_zar);
+  const deposit = depositAmount(total);
+  const bookingId = randomUUID();
+  const clientId = randomUUID();
+  const reference = `MWS-${randomUUID().slice(0, 8).toUpperCase()}`;
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    await connection.query(
+      "INSERT INTO clients (id, full_name, email, phone, notes) VALUES (?, ?, ?, ?, ?)",
+      [clientId, customer.fullName.trim(), customer.email.trim(), customer.phone.trim(), customer.notes?.trim() || null],
+    );
+    await connection.query(
+      `INSERT INTO bookings (
+        id, reference, client_id, package_id, shoot_date, shoot_time, duration_minutes,
+        buffer_minutes, status, payment_status, total_amount, deposit_amount, remaining_balance,
+        customer_notes, timezone
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_approval', 'deposit_pending', ?, ?, ?, ?, ?)`,
+      [
+        bookingId,
+        reference,
+        clientId,
+        body.packageId,
+        body.date,
+        body.time ?? null,
+        duration,
+        SESSION_BUFFER_MINUTES,
+        total,
+        deposit,
+        total - deposit,
+        customer.notes?.trim() || null,
+        body.timezone || STUDIO_TIMEZONE,
+      ],
+    );
+    for (const name of names) {
+      await connection.query(
+        "INSERT INTO booking_attendees (id, booking_id, name) VALUES (?, ?, ?)",
+        [randomUUID(), bookingId, name],
+      );
+    }
+    await connection.query(
+      "INSERT INTO booking_activity (id, booking_id, label) VALUES (?, ?, ?)",
+      [randomUUID(), bookingId, "Booking request submitted"],
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  return {
+    ok: true,
+    status: "pending_approval" as const,
+    message: "Booking request received. The studio will review it.",
+    reference,
+    packageId: body.packageId,
+    date: body.date,
+    time: body.time ?? null,
+    depositAmount: deposit,
+    paymentInstructions: "Pay the deposit by EFT after the studio approves the request.",
+    nextSteps: ["Wait for studio approval", "Pay the 50% deposit when requested"],
+  };
+}
+
+async function slotIsFree(date: string, start: number, duration: number): Promise<boolean> {
+  const capacity = await studioCapacity();
+  const overlaps = await overlappingCount(date, start, duration);
+  return overlaps < capacity;
+}
+
+async function studioCapacity(): Promise<number> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    "SELECT COUNT(*) AS total FROM photographers WHERE is_active = 1",
+  );
+  return Math.max(1, Number(rows[0]?.total ?? 0));
+}
+
+async function overlappingCount(date: string, start: number, duration: number): Promise<number> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT TIME_FORMAT(shoot_time, '%H:%i') AS shootTime, duration_minutes AS durationMinutes, buffer_minutes AS bufferMinutes
+     FROM bookings
+     WHERE shoot_date = ? AND shoot_time IS NOT NULL AND status NOT IN ('cancelled', 'rejected')`,
+    [date],
+  );
+  const end = start + duration + SESSION_BUFFER_MINUTES;
+  return rows.filter((row) => {
+    const otherStart = parseTimeToMinutes(String(row.shootTime));
+    if (otherStart === null) return false;
+    const otherEnd = otherStart + Number(row.durationMinutes) + Number(row.bufferMinutes);
+    return start < otherEnd && otherStart < end;
+  }).length;
+}
+
+const STATUS_LABELS: Record<string, string> = {
+  awaiting_deposit: "Booking approved",
+  rejected: "Booking rejected",
+  cancelled: "Booking cancelled",
+};
+
+function formatShootDate(isoDate: string): string {
+  return new Intl.DateTimeFormat("en-ZA", {
+    timeZone: STUDIO_TIMEZONE,
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(new Date(`${isoDate}T12:00:00+02:00`));
+}
+
+function formatZar(amount: number): string {
+  return `R${amount.toLocaleString("en-ZA")}`;
+}
+
+function depositInstructions(): string {
+  const bank = env.bank;
+  if (!bank.name || !bank.accountName || !bank.accountNumber || !bank.branchCode || !bank.accountType) {
+    throw new Error("Studio bank details are missing from the backend environment.");
+  }
+  return [
+    `Bank: ${bank.name}`,
+    `Account name: ${bank.accountName}`,
+    `Account number: ${bank.accountNumber}`,
+    `Branch code: ${bank.branchCode}`,
+    `Account type: ${bank.accountType}`,
+  ].join("\n");
+}
+
+async function ensureDepositPayment(bookingId: string, reference: string, amount: number) {
+  const [existing] = await pool.query<RowDataPacket[]>(
+    "SELECT id FROM payments WHERE booking_id = ? AND payment_type = 'deposit' LIMIT 1",
+    [bookingId],
+  );
+  if (existing[0]) return;
+  await pool.query(
+    `INSERT INTO payments (id, reference, booking_id, amount, currency, record_status, method, payment_type)
+     VALUES (?, ?, ?, ?, 'ZAR', 'pending', 'EFT', 'deposit')`,
+    [randomUUID(), `${reference}-DEP`, bookingId, amount],
+  );
+}
+
+async function recordEmailNotification(
+  bookingId: string,
+  sent: boolean,
+  detail: string,
+) {
+  await pool.query(
+    `INSERT INTO notifications (id, title, message, type, category, booking_id, delivery_status, channel)
+     VALUES (?, ?, ?, 'booking_approved', 'booking', ?, ?, 'email')`,
+    [
+      randomUUID(),
+      sent ? "Deposit email sent" : "Deposit email failed",
+      detail,
+      bookingId,
+      sent ? "sent" : "failed",
+    ],
+  );
+}
+
+export async function approveBooking(id: string) {
+  const booking = await getBooking(id);
+  if (booking.status !== "pending_approval") {
+    throw new HttpError(409, "Only a booking waiting for review can be approved.");
+  }
+
+  await setBookingStatus(id, "awaiting_deposit");
+  await ensureDepositPayment(id, booking.reference, Number(booking.depositAmount));
+
+  const when = booking.shootTime
+    ? `${formatShootDate(booking.shootDate)} at ${booking.shootTime}`
+    : formatShootDate(booking.shootDate);
+  const text = [
+    `Hello ${booking.customerName},`,
+    "",
+    "Your Moments With Style booking is approved. Pay the 50% deposit by EFT to secure the session, then reply to this email with the proof of payment.",
+    "",
+    `Reference: ${booking.reference}`,
+    `Package: ${booking.packageName}`,
+    `Session: ${when}`,
+    `Deposit: ${formatZar(Number(booking.depositAmount))}`,
+    "",
+    "Pay by EFT. Use the booking reference as the payment reference.",
+    depositInstructions(),
+    "",
+    "Moments With Style",
+  ].join("\n");
+
+  try {
+    await sendEmail({
+      to: booking.customerEmail,
+      toName: booking.customerName,
+      subject: `Booking ${booking.reference} is approved — deposit due`,
+      text,
+    });
+    await recordEmailNotification(
+      id,
+      true,
+      `Deposit request emailed to ${booking.customerEmail} for ${booking.reference}.`,
+    );
+    return {
+      ok: true,
+      status: "awaiting_deposit" as const,
+      emailSent: true,
+      message: "Booking approved. The deposit email was sent.",
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Unknown email error";
+    await recordEmailNotification(id, false, reason);
+    return {
+      ok: true,
+      status: "awaiting_deposit" as const,
+      emailSent: false,
+      message: `Booking approved. The deposit email could not be sent. ${reason}`,
+    };
+  }
+}
+
+export async function setBookingStatus(id: string, status: "awaiting_deposit" | "rejected" | "cancelled") {
+  const [result] = await pool.query<ResultSetHeader>(
+    "UPDATE bookings SET status = ? WHERE id = ?",
+    [status, id],
+  );
+  if (result.affectedRows === 0) throw new HttpError(404, "Booking not found");
+  await pool.query("INSERT INTO booking_activity (id, booking_id, label) VALUES (?, ?, ?)", [
+    randomUUID(),
+    id,
+    STATUS_LABELS[status],
+  ]);
+  return { ok: true, status };
+}
+
+export async function assignPhotographer(id: string, photographerId: string) {
+  if (!photographerId) throw new HttpError(400, "photographerId is required");
+  const [photographers] = await pool.query<RowDataPacket[]>(
+    "SELECT id FROM photographers WHERE id = ?",
+    [photographerId],
+  );
+  if (!photographers[0]) throw new HttpError(400, "Unknown photographer");
+  const [result] = await pool.query<ResultSetHeader>(
+    "UPDATE bookings SET photographer_id = ? WHERE id = ?",
+    [photographerId, id],
+  );
+  if (result.affectedRows === 0) throw new HttpError(404, "Booking not found");
+  await pool.query("INSERT INTO booking_activity (id, booking_id, label) VALUES (?, ?, ?)", [
+    randomUUID(),
+    id,
+    "Photographer assigned",
+  ]);
+  return { ok: true };
+}
+
+export async function listCalendarEvents(query: Record<string, unknown>) {
+  const where = ["b.shoot_date >= ?", "b.shoot_date <= ?"];
+  const params: unknown[] = [query.from, query.to];
+  if (typeof query.photographerId === "string" && query.photographerId && query.photographerId !== "all") {
+    where.push("b.photographer_id = ?");
+    params.push(query.photographerId);
+  }
+  if (typeof query.status === "string" && query.status && query.status !== "all") {
+    where.push("b.status = ?");
+    params.push(query.status);
+  }
+  const [rows] = await pool.query<BookingRow[]>(
+    `${BOOKING_SELECT} WHERE ${where.join(" AND ")} ORDER BY b.shoot_date, b.shoot_time`,
+    params,
+  );
+  return rows.flatMap((row) => {
+    if (!row.shootTime) return [];
+    return [
+      {
+        id: row.id,
+        reference: row.reference,
+        customerName: row.customerName,
+        packageName: row.packageName,
+        shootDate: String(row.shootDate).slice(0, 10),
+        startTime: row.shootTime,
+        durationMinutes: Number(row.durationMinutes),
+        bufferMinutes: Number(row.bufferMinutes),
+        status: row.status,
+        photographerId: row.photographerId,
+        photographerName: row.photographerName,
+      },
+    ];
+  });
+}
+
+export { overlappingCount, studioCapacity };
