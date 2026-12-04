@@ -1,4 +1,5 @@
-import type { RowDataPacket } from "mysql2";
+import { randomUUID } from "node:crypto";
+import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { pool } from "../config/database";
 import { HttpError } from "../http/errors";
 import { pagePayload, readPage } from "../http/pagination";
@@ -75,6 +76,59 @@ export async function paymentSummary() {
     awaitingVerificationCount: Number(rows[0]?.awaitingVerificationCount ?? 0),
     depositsOutstandingCount: Number(deposits[0]?.depositsOutstandingCount ?? 0),
     outstandingBalanceAmount: Number(balances[0]?.outstandingBalanceAmount ?? 0),
+  };
+}
+
+export async function markDepositReceived(bookingId: string) {
+  const [payments] = await pool.query<RowDataPacket[]>(
+    `SELECT id, record_status AS status
+     FROM payments
+     WHERE booking_id = ? AND payment_type = 'deposit'
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [bookingId],
+  );
+  const payment = payments[0];
+  if (!payment) throw new HttpError(404, "No deposit payment was found for this booking.");
+
+  if (String(payment.status) === "verified") {
+    return {
+      ok: true,
+      paymentStatus: "deposit_received" as const,
+      message: "Deposit was already marked received.",
+    };
+  }
+  if (String(payment.status) === "rejected") {
+    throw new HttpError(409, "A rejected deposit cannot be marked received.");
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [bookingUpdate] = await connection.query<ResultSetHeader>(
+      "UPDATE bookings SET payment_status = 'deposit_received' WHERE id = ?",
+      [bookingId],
+    );
+    if (bookingUpdate.affectedRows === 0) throw new HttpError(404, "Booking not found");
+    await connection.query("UPDATE payments SET record_status = 'verified' WHERE id = ?", [
+      payment.id,
+    ]);
+    await connection.query(
+      "INSERT INTO booking_activity (id, booking_id, label) VALUES (?, ?, 'Deposit received')",
+      [randomUUID(), bookingId],
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  return {
+    ok: true,
+    paymentStatus: "deposit_received" as const,
+    message: "Deposit marked received.",
   };
 }
 

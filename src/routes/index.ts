@@ -13,7 +13,7 @@ import {
 import { getClient, listClients } from "../services/clients";
 import { getNotification, listNotifications, notificationSummary } from "../services/notifications";
 import { overviewMetrics, recentBookings, upcomingSessions } from "../services/overview";
-import { getPayment, listPayments, paymentSummary } from "../services/payments";
+import { getPayment, listPayments, markDepositReceived, paymentSummary } from "../services/payments";
 import {
   createPhotographer,
   getPhotographer,
@@ -57,6 +57,12 @@ router.get(
   "/admin/bookings/:id",
   asyncHandler(async (req, res) => {
     res.json(await getBooking(String(req.params.id)));
+  }),
+);
+router.post(
+  "/admin/bookings/:id/deposit-received",
+  asyncHandler(async (req, res) => {
+    res.json(await markDepositReceived(String(req.params.id)));
   }),
 );
 router.post(
