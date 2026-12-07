@@ -15,7 +15,14 @@ NEXT_PUBLIC_API_BASE_URL=http://localhost:3001/api
 - `src/database/schema.sql` is the studio schema
 - `src/studio/rules.ts` holds hours, timezone, buffer, and the 50% deposit
 
-Admin routes are open until login is connected. The frontend does not send a token yet.
+`POST /api/bookings` and the availability routes stay public. `/api/admin/*` and `/api/dashboard/*` require `Authorization: Bearer <token>` from `POST /api/auth/login`.
+
+The first migrate seeds one studio admin when the `admins` table is empty. Defaults, unless overridden in `.env`:
+
+```text
+email: admin@momentswithstyle.local
+password: StudioAdmin123
+```
 
 ## Run
 
@@ -26,4 +33,4 @@ npm run migrate
 npm run dev
 ```
 
-`npm run migrate` creates `moments_with_style` and the published packages. It does not insert clients, bookings, or photographers.
+`npm run migrate` creates `moments_with_style`, the published packages, and the studio admin when none exists. It does not insert clients, bookings, or photographers.

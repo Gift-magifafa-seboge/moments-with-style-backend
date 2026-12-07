@@ -26,6 +26,12 @@ export const env = {
     replyTo: process.env.SMTP_REPLY_TO?.trim() || "",
     senderName: process.env.SMTP_FROM_NAME?.trim() || "Moments With Style",
   },
+  auth: {
+    tokenTtlSeconds: Math.max(60, Number(process.env.AUTH_TOKEN_TTL_HOURS ?? 12) * 60 * 60),
+    seedEmail: (process.env.ADMIN_SEED_EMAIL?.trim() || "admin@momentswithstyle.local").toLowerCase(),
+    seedName: process.env.ADMIN_SEED_NAME?.trim() || "Studio Admin",
+    seedPassword: process.env.ADMIN_SEED_PASSWORD?.trim() || "StudioAdmin123",
+  },
   bank: {
     name: process.env.BANK_NAME?.trim() || "",
     accountName: process.env.BANK_ACCOUNT_NAME?.trim() || "",

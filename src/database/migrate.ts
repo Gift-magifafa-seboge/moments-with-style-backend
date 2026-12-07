@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import mysql from "mysql2/promise";
+import { pool } from "../config/database";
 import { env } from "../config/env";
+import { ensureAuthSchema } from "../services/adminAuth";
 
 async function migrate(): Promise<void> {
   const connection = await mysql.createConnection({
@@ -21,6 +23,8 @@ async function migrate(): Promise<void> {
   const schema = fs.readFileSync(schemaPath, "utf8");
   await connection.query(schema);
   await connection.end();
+  await ensureAuthSchema();
+  await pool.end();
   console.log(`Migrated ${env.db.database}`);
 }
 
