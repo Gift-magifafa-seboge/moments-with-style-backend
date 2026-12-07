@@ -13,7 +13,15 @@ import {
   setBookingStatus,
 } from "../services/bookings";
 import { getClient, listClients } from "../services/clients";
-import { getNotification, listNotifications, notificationSummary } from "../services/notifications";
+import {
+  getNotification,
+  listNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+  markNotificationUnread,
+  notificationSummary,
+  retryNotification,
+} from "../services/notifications";
 import { overviewMetrics, recentBookings, upcomingSessions } from "../services/overview";
 import { getPayment, listPayments, markDepositReceived, paymentSummary } from "../services/payments";
 import {
@@ -178,6 +186,31 @@ router.get(
   "/admin/payments/:id",
   asyncHandler(async (req, res) => {
     res.json(await getPayment(String(req.params.id)));
+  }),
+);
+
+router.post(
+  "/admin/notifications/read-all",
+  asyncHandler(async (_req, res) => {
+    res.json(await markAllNotificationsRead());
+  }),
+);
+router.post(
+  "/admin/notifications/:id/read",
+  asyncHandler(async (req, res) => {
+    res.json(await markNotificationRead(String(req.params.id)));
+  }),
+);
+router.post(
+  "/admin/notifications/:id/unread",
+  asyncHandler(async (req, res) => {
+    res.json(await markNotificationUnread(String(req.params.id)));
+  }),
+);
+router.post(
+  "/admin/notifications/:id/retry",
+  asyncHandler(async (req, res) => {
+    res.json(await retryNotification(String(req.params.id)));
   }),
 );
 

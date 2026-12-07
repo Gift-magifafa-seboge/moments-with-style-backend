@@ -4,6 +4,7 @@ import { pool } from "../config/database";
 import { env } from "../config/env";
 import { HttpError } from "../http/errors";
 import { sendEmail } from "./mailer";
+import { recordOutboundNotification } from "./notifications";
 import {
   MAX_FREE_ATTENDEES,
   SESSION_BUFFER_MINUTES,
@@ -355,21 +356,29 @@ async function ensureDepositPayment(bookingId: string, reference: string, amount
 }
 
 async function recordEmailNotification(
-  bookingId: string,
+  booking: { id: string; customerName: string; customerEmail: string; customerPhone: string; reference: string },
   sent: boolean,
-  detail: string,
+  subject: string,
+  text: string,
+  error: string | null,
 ) {
-  await pool.query(
-    `INSERT INTO notifications (id, title, message, type, category, booking_id, delivery_status, channel)
-     VALUES (?, ?, ?, 'booking_approved', 'booking', ?, ?, 'email')`,
-    [
-      randomUUID(),
-      sent ? "Deposit email sent" : "Deposit email failed",
-      detail,
-      bookingId,
-      sent ? "sent" : "failed",
-    ],
-  );
+  await recordOutboundNotification({
+    bookingId: booking.id,
+    title: sent ? "Deposit email sent" : "Deposit email failed",
+    message: sent
+      ? `Deposit request emailed to ${booking.customerEmail} for ${booking.reference}.`
+      : `Deposit email could not be sent. ${error ?? "Unknown email error"}`,
+    type: "booking_approved",
+    category: "booking",
+    channel: "email",
+    recipientName: booking.customerName,
+    recipientEmail: booking.customerEmail,
+    recipientPhone: booking.customerPhone,
+    subject,
+    outboundBody: text,
+    sent,
+    error,
+  });
 }
 
 export async function approveBooking(id: string) {
@@ -384,6 +393,7 @@ export async function approveBooking(id: string) {
   const when = booking.shootTime
     ? `${formatShootDate(booking.shootDate)} at ${booking.shootTime}`
     : formatShootDate(booking.shootDate);
+  const subject = `Booking ${booking.reference} is approved — deposit due`;
   const text = [
     `Hello ${booking.customerName},`,
     "",
@@ -404,14 +414,10 @@ export async function approveBooking(id: string) {
     await sendEmail({
       to: booking.customerEmail,
       toName: booking.customerName,
-      subject: `Booking ${booking.reference} is approved — deposit due`,
+      subject,
       text,
     });
-    await recordEmailNotification(
-      id,
-      true,
-      `Deposit request emailed to ${booking.customerEmail} for ${booking.reference}.`,
-    );
+    await recordEmailNotification(booking, true, subject, text, null);
     return {
       ok: true,
       status: "awaiting_deposit" as const,
@@ -420,7 +426,7 @@ export async function approveBooking(id: string) {
     };
   } catch (error) {
     const reason = error instanceof Error ? error.message : "Unknown email error";
-    await recordEmailNotification(id, false, reason);
+    await recordEmailNotification(booking, false, subject, text, reason);
     return {
       ok: true,
       status: "awaiting_deposit" as const,

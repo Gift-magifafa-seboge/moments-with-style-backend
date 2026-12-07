@@ -135,6 +135,21 @@ CREATE TABLE IF NOT EXISTS notifications (
   is_read TINYINT(1) NOT NULL DEFAULT 0,
   delivery_status VARCHAR(40) NULL,
   channel VARCHAR(40) NULL,
+  recipient_name VARCHAR(160) NULL,
+  recipient_email VARCHAR(160) NULL,
+  recipient_phone VARCHAR(40) NULL,
+  subject VARCHAR(200) NULL,
+  outbound_body TEXT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_notifications_booking FOREIGN KEY (booking_id) REFERENCES bookings(id)
+);
+
+CREATE TABLE IF NOT EXISTS notification_delivery_attempts (
+  id CHAR(36) PRIMARY KEY,
+  notification_id CHAR(36) NOT NULL,
+  channel VARCHAR(40) NULL,
+  status VARCHAR(40) NOT NULL,
+  error TEXT NULL,
+  attempted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_attempts_notification FOREIGN KEY (notification_id) REFERENCES notifications(id)
 );
