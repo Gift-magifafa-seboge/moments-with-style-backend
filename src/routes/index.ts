@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { asyncHandler } from "../http/asyncHandler";
+import { requireAdmin } from "../middleware/requireAdmin";
+import authRoutes from "./authRoutes";
 import { daySlots, monthAvailability } from "../services/availability";
 import {
   approveBooking,
@@ -46,6 +48,10 @@ router.get(
     );
   }),
 );
+
+router.use("/auth", authRoutes);
+router.use("/admin", requireAdmin);
+router.use("/dashboard", requireAdmin);
 
 router.get(
   "/admin/bookings",

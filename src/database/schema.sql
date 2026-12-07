@@ -107,6 +107,24 @@ CREATE TABLE IF NOT EXISTS payments (
   CONSTRAINT fk_payments_booking FOREIGN KEY (booking_id) REFERENCES bookings(id)
 );
 
+CREATE TABLE IF NOT EXISTS admins (
+  id CHAR(36) PRIMARY KEY,
+  email VARCHAR(160) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  name VARCHAR(120) NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  id CHAR(36) PRIMARY KEY,
+  admin_id CHAR(36) NOT NULL,
+  token_hash CHAR(64) NOT NULL UNIQUE,
+  expires_at DATETIME NOT NULL,
+  revoked_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_admin_sessions_admin FOREIGN KEY (admin_id) REFERENCES admins(id)
+);
+
 CREATE TABLE IF NOT EXISTS notifications (
   id CHAR(36) PRIMARY KEY,
   title VARCHAR(200) NOT NULL,
