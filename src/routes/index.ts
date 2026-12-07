@@ -23,7 +23,13 @@ import {
   retryNotification,
 } from "../services/notifications";
 import { overviewMetrics, recentBookings, upcomingSessions } from "../services/overview";
-import { getPayment, listPayments, markDepositReceived, paymentSummary } from "../services/payments";
+import {
+  getPayment,
+  listPayments,
+  markDepositReceived,
+  paymentSummary,
+  rejectPayment,
+} from "../services/payments";
 import {
   createPhotographer,
   getPhotographer,
@@ -180,6 +186,12 @@ router.get(
   "/admin/payments",
   asyncHandler(async (req, res) => {
     res.json(await listPayments(req.query as Record<string, unknown>));
+  }),
+);
+router.post(
+  "/admin/payments/:id/reject",
+  asyncHandler(async (req, res) => {
+    res.json(await rejectPayment(String(req.params.id)));
   }),
 );
 router.get(
