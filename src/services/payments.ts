@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { RowDataPacket } from "mysql2";
+import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import type { Pool, PoolConnection } from "mysql2/promise";
 import { pool } from "../config/database";
 import { HttpError } from "../http/errors";
@@ -148,6 +148,20 @@ async function confirmPaidDeposit(bookingId: string, connection: Pool | PoolConn
     [bookingId],
   );
   return rows[0] ? String(rows[0].status) : null;
+}
+
+export async function rejectPayment(id: string) {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    "SELECT id FROM payments WHERE id = ? LIMIT 1",
+    [id],
+  );
+  if (!rows[0]) throw new HttpError(404, "Payment not found");
+
+  await pool.query<ResultSetHeader>(
+    "UPDATE payments SET record_status = 'rejected' WHERE id = ?",
+    [id],
+  );
+  return { message: "Payment rejected." };
 }
 
 export async function getPayment(id: string) {

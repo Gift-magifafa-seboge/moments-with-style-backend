@@ -4,6 +4,7 @@ import mysql from "mysql2/promise";
 import { pool } from "../config/database";
 import { env } from "../config/env";
 import { ensureAuthSchema } from "../services/adminAuth";
+import { ensureNotificationSchema } from "../services/notifications";
 
 async function migrate(): Promise<void> {
   const connection = await mysql.createConnection({
@@ -24,6 +25,7 @@ async function migrate(): Promise<void> {
   await connection.query(schema);
   await connection.end();
   await ensureAuthSchema();
+  await ensureNotificationSchema();
   await pool.end();
   console.log(`Migrated ${env.db.database}`);
 }
