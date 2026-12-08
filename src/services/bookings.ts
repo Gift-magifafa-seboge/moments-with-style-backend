@@ -5,16 +5,12 @@ import { env } from "../config/env";
 import { HttpError } from "../http/errors";
 import { sendEmail } from "./mailer";
 import { recordOutboundNotification } from "./notifications";
+import { getStudioSettings } from "./studioSettings";
 import {
-  MAX_FREE_ATTENDEES,
-  SESSION_BUFFER_MINUTES,
-  STUDIO_CLOSE_MINUTES,
-  STUDIO_OPEN_MINUTES,
-  STUDIO_TIMEZONE,
   depositAmount,
-  isSunday,
   parseTimeToMinutes,
-  todayInJohannesburg,
+  todayInTimezone,
+  weekdayInTimezone,
 } from "../studio/rules";
 
 const BOOKING_SELECT = `
@@ -181,10 +177,12 @@ export async function createPublicBooking(body: PublicBookingBody) {
   if (!customer?.fullName?.trim() || !customer.email?.trim() || !customer.phone?.trim()) {
     throw new HttpError(400, "Customer name, email, and phone are required");
   }
-  if (isSunday(body.date!)) {
-    throw new HttpError(400, "The studio is closed on Sundays");
+  const settings = await getStudioSettings();
+  const weekday = weekdayInTimezone(body.date!, settings.timezone);
+  if (settings.closedWeekdays.includes(weekday)) {
+    throw new HttpError(400, `The studio is closed on ${settings.closedDaysLabel}`);
   }
-  if (body.date! < todayInJohannesburg()) {
+  if (body.date! < todayInTimezone(settings.timezone)) {
     throw new HttpError(400, "The shoot date is in the past");
   }
 
@@ -199,18 +197,18 @@ export async function createPublicBooking(body: PublicBookingBody) {
   const start = body.time ? parseTimeToMinutes(body.time) : null;
   if (body.time && start === null) throw new HttpError(400, "Time must be HH:mm");
   if (start !== null) {
-    if (start < STUDIO_OPEN_MINUTES || start + duration > STUDIO_CLOSE_MINUTES) {
-      throw new HttpError(400, "That time is outside studio hours (08:00–17:00)");
+    if (start < settings.openMinutes || start + duration > settings.closeMinutes) {
+      throw new HttpError(400, `That time is outside studio hours (${settings.openTime}–${settings.closeTime})`);
     }
-    const free = await slotIsFree(body.date!, start, duration);
+    const free = await slotIsFree(body.date!, start, duration, settings.sessionBufferMinutes);
     if (!free) throw new HttpError(409, "That time is no longer available");
   }
 
   const names = (body.attendees ?? [])
     .map((person) => person.name?.trim())
     .filter((name): name is string => Boolean(name));
-  if (names.length > MAX_FREE_ATTENDEES) {
-    throw new HttpError(400, `A booking can include up to ${MAX_FREE_ATTENDEES} guests`);
+  if (names.length > settings.maxFreeAttendees) {
+    throw new HttpError(400, `A booking can include up to ${settings.maxFreeAttendees} guests`);
   }
 
   const total = Number(pkg.price_zar);
@@ -240,12 +238,12 @@ export async function createPublicBooking(body: PublicBookingBody) {
         body.date,
         body.time ?? null,
         duration,
-        SESSION_BUFFER_MINUTES,
+        settings.sessionBufferMinutes,
         total,
         deposit,
         total - deposit,
         customer.notes?.trim() || null,
-        body.timezone || STUDIO_TIMEZONE,
+        body.timezone || settings.timezone,
       ],
     );
     for (const name of names) {
@@ -266,10 +264,70 @@ export async function createPublicBooking(body: PublicBookingBody) {
     connection.release();
   }
 
+  const when = body.time
+    ? `${formatShootDate(body.date!, settings.timezone)} at ${body.time}`
+    : formatShootDate(body.date!, settings.timezone);
+  const subject = `We received your booking request ${reference}`;
+  const text = [
+    `Hello ${customer.fullName.trim()},`,
+    "",
+    "We have received your booking request. We will get back to you after we have reviewed and confirmed it.",
+    "",
+    `Reference: ${reference}`,
+    `Package: ${String(pkg.name)}`,
+    `Session: ${when}`,
+    "",
+    settings.studioName,
+  ].join("\n");
+
+  let emailSent = false;
+  try {
+    await sendEmail({
+      to: customer.email.trim(),
+      toName: customer.fullName.trim(),
+      subject,
+      text,
+    });
+    emailSent = true;
+    await recordOutboundNotification({
+      bookingId,
+      title: "Booking received email sent",
+      message: `Receipt email sent to ${customer.email.trim()} for ${reference}.`,
+      type: "booking_new_request",
+      category: "booking",
+      channel: "email",
+      recipientName: customer.fullName.trim(),
+      recipientEmail: customer.email.trim(),
+      recipientPhone: customer.phone.trim(),
+      subject,
+      outboundBody: text,
+      sent: true,
+      error: null,
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Unknown email error";
+    await recordOutboundNotification({
+      bookingId,
+      title: "Booking received email failed",
+      message: `Receipt email could not be sent. ${reason}`,
+      type: "booking_new_request",
+      category: "booking",
+      channel: "email",
+      recipientName: customer.fullName.trim(),
+      recipientEmail: customer.email.trim(),
+      recipientPhone: customer.phone.trim(),
+      subject,
+      outboundBody: text,
+      sent: false,
+      error: reason,
+    });
+  }
+
   return {
     ok: true,
     status: "pending_approval" as const,
     message: "Booking request received. The studio will review it.",
+    emailSent,
     reference,
     packageId: body.packageId,
     date: body.date,
@@ -280,9 +338,14 @@ export async function createPublicBooking(body: PublicBookingBody) {
   };
 }
 
-async function slotIsFree(date: string, start: number, duration: number): Promise<boolean> {
+async function slotIsFree(
+  date: string,
+  start: number,
+  duration: number,
+  bufferMinutes: number,
+): Promise<boolean> {
   const capacity = await studioCapacity();
-  const overlaps = await overlappingCount(date, start, duration);
+  const overlaps = await overlappingCount(date, start, duration, bufferMinutes);
   return overlaps < capacity;
 }
 
@@ -293,14 +356,20 @@ async function studioCapacity(): Promise<number> {
   return Math.max(1, Number(rows[0]?.total ?? 0));
 }
 
-async function overlappingCount(date: string, start: number, duration: number): Promise<number> {
+async function overlappingCount(
+  date: string,
+  start: number,
+  duration: number,
+  bufferMinutes?: number,
+): Promise<number> {
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT TIME_FORMAT(shoot_time, '%H:%i') AS shootTime, duration_minutes AS durationMinutes, buffer_minutes AS bufferMinutes
      FROM bookings
      WHERE shoot_date = ? AND shoot_time IS NOT NULL AND status NOT IN ('cancelled', 'rejected')`,
     [date],
   );
-  const end = start + duration + SESSION_BUFFER_MINUTES;
+  const buffer = bufferMinutes ?? (await getStudioSettings()).sessionBufferMinutes;
+  const end = start + duration + buffer;
   return rows.filter((row) => {
     const otherStart = parseTimeToMinutes(String(row.shootTime));
     if (otherStart === null) return false;
@@ -315,9 +384,9 @@ const STATUS_LABELS: Record<string, string> = {
   cancelled: "Booking cancelled",
 };
 
-function formatShootDate(isoDate: string): string {
+function formatShootDate(isoDate: string, timezone: string): string {
   return new Intl.DateTimeFormat("en-ZA", {
-    timeZone: STUDIO_TIMEZONE,
+    timeZone: timezone,
     day: "numeric",
     month: "long",
     year: "numeric",
@@ -390,9 +459,10 @@ export async function approveBooking(id: string) {
   await setBookingStatus(id, "awaiting_deposit");
   await ensureDepositPayment(id, booking.reference, Number(booking.depositAmount));
 
+  const settings = await getStudioSettings();
   const when = booking.shootTime
-    ? `${formatShootDate(booking.shootDate)} at ${booking.shootTime}`
-    : formatShootDate(booking.shootDate);
+    ? `${formatShootDate(booking.shootDate, settings.timezone)} at ${booking.shootTime}`
+    : formatShootDate(booking.shootDate, settings.timezone);
   const subject = `Booking ${booking.reference} is approved — deposit due`;
   const text = [
     `Hello ${booking.customerName},`,

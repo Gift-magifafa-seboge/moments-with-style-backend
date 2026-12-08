@@ -144,6 +144,23 @@ CREATE TABLE IF NOT EXISTS notifications (
   CONSTRAINT fk_notifications_booking FOREIGN KEY (booking_id) REFERENCES bookings(id)
 );
 
+CREATE TABLE IF NOT EXISTS studio_settings (
+  id TINYINT UNSIGNED PRIMARY KEY,
+  studio_name VARCHAR(120) NOT NULL,
+  whatsapp_display VARCHAR(40) NOT NULL,
+  whatsapp_e164 VARCHAR(20) NOT NULL,
+  address_lines TEXT NOT NULL,
+  maps_query VARCHAR(200) NOT NULL,
+  operating_days_label VARCHAR(80) NOT NULL,
+  closed_days_label VARCHAR(80) NOT NULL,
+  closed_weekdays VARCHAR(40) NOT NULL,
+  open_time CHAR(5) NOT NULL,
+  close_time CHAR(5) NOT NULL,
+  timezone VARCHAR(64) NOT NULL,
+  session_buffer_minutes INT NOT NULL,
+  max_free_attendees INT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS notification_delivery_attempts (
   id CHAR(36) PRIMARY KEY,
   notification_id CHAR(36) NOT NULL,
