@@ -12,12 +12,17 @@ function required(name: string, fallback?: string): string {
 
 export const env = {
   port: Number(process.env.PORT ?? 3001),
-  corsOrigins: (
-  process.env.CORS_ORIGIN || "http://localhost:3000"
-)
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean),
+  corsOrigins: Array.from(
+    new Set(
+      [
+        ...(process.env.CORS_ORIGIN || "http://localhost:3000")
+          .split(",")
+          .map((origin) => origin.trim())
+          .filter(Boolean),
+        "https://moments-with-style-frontend.vercel.app",
+      ],
+    ),
+  ),
   db: {
     host: required("DB_HOST", "localhost"),
     port: Number(process.env.DB_PORT ?? 3306),
