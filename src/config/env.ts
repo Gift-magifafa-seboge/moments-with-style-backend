@@ -12,7 +12,12 @@ function required(name: string, fallback?: string): string {
 
 export const env = {
   port: Number(process.env.PORT ?? 3001),
-  corsOrigin: process.env.CORS_ORIGIN?.trim() || "http://localhost:3000",
+  corsOrigins: (
+  process.env.CORS_ORIGIN || "http://localhost:3000"
+)
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean),
   db: {
     host: required("DB_HOST", "localhost"),
     port: Number(process.env.DB_PORT ?? 3306),
