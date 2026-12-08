@@ -5,6 +5,7 @@ import { pool } from "../config/database";
 import { env } from "../config/env";
 import { ensureAuthSchema } from "../services/adminAuth";
 import { ensureNotificationSchema } from "../services/notifications";
+import { ensureStudioSettings } from "../services/studioSettings";
 
 async function migrate(): Promise<void> {
   const connection = await mysql.createConnection({
@@ -26,6 +27,7 @@ async function migrate(): Promise<void> {
   await connection.end();
   await ensureAuthSchema();
   await ensureNotificationSchema();
+  await ensureStudioSettings();
   await pool.end();
   console.log(`Migrated ${env.db.database}`);
 }

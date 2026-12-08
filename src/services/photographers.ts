@@ -3,14 +3,8 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { pool } from "../config/database";
 import { HttpError } from "../http/errors";
 import { pagePayload, readPage } from "../http/pagination";
-import {
-  SESSION_BUFFER_MINUTES,
-  STUDIO_CLOSE_MINUTES,
-  STUDIO_OPEN_MINUTES,
-  minutesToTime,
-  parseTimeToMinutes,
-  todayInJohannesburg,
-} from "../studio/rules";
+import { getStudioSettings } from "./studioSettings";
+import { parseTimeToMinutes, todayInTimezone } from "../studio/rules";
 
 export async function listPhotographers(query: Record<string, unknown>) {
   const [rows] = await pool.query<RowDataPacket[]>(
@@ -91,6 +85,7 @@ type AssignedBooking = {
 };
 
 function sessionsOverlap(
+  bufferMinutes: number,
   left: { shootDate: string; shootTime: string | null; durationMinutes: number | null },
   right: { shootDate: string; shootTime: string | null; durationMinutes: number | null },
 ) {
@@ -98,8 +93,8 @@ function sessionsOverlap(
   const leftStart = parseTimeToMinutes(left.shootTime);
   const rightStart = parseTimeToMinutes(right.shootTime);
   if (leftStart === null || rightStart === null) return false;
-  const leftEnd = leftStart + (left.durationMinutes ?? 0) + SESSION_BUFFER_MINUTES;
-  const rightEnd = rightStart + (right.durationMinutes ?? 0) + SESSION_BUFFER_MINUTES;
+  const leftEnd = leftStart + (left.durationMinutes ?? 0) + bufferMinutes;
+  const rightEnd = rightStart + (right.durationMinutes ?? 0) + bufferMinutes;
   return leftStart < rightEnd && rightStart < leftEnd;
 }
 
@@ -133,14 +128,17 @@ export async function getPhotographer(id: string) {
     durationMinutes: item.durationMinutes === null ? null : Number(item.durationMinutes),
     status: String(item.status),
   }));
-  const today = todayInJohannesburg();
+  const settings = await getStudioSettings();
+  const today = todayInTimezone(settings.timezone);
   const active = bookings.filter(
     (booking) => !["cancelled", "rejected"].includes(booking.status),
   );
   const upcomingSessions = active.filter((booking) => booking.shootDate >= today);
   const conflicts = active.flatMap((booking) => {
     const other = active.find(
-      (candidate) => candidate.id !== booking.id && sessionsOverlap(booking, candidate),
+      (candidate) =>
+        candidate.id !== booking.id &&
+        sessionsOverlap(settings.sessionBufferMinutes, booking, candidate),
     );
     if (!other) return [];
     return [
@@ -170,8 +168,8 @@ export async function getPhotographer(id: string) {
     availability: {
       workingDays: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
       workingHours: {
-        start: minutesToTime(STUDIO_OPEN_MINUTES),
-        end: minutesToTime(STUDIO_CLOSE_MINUTES),
+        start: settings.openTime,
+        end: settings.closeTime,
       },
       unavailableDates: null,
       conflicts,

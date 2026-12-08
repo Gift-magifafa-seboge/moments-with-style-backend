@@ -4,20 +4,29 @@ export const STUDIO_CLOSE_MINUTES = 17 * 60;
 export const SESSION_BUFFER_MINUTES = 15;
 export const MAX_FREE_ATTENDEES = 4;
 
-export function todayInJohannesburg(): string {
+export function todayInTimezone(timezone: string): string {
   return new Intl.DateTimeFormat("en-CA", {
-    timeZone: STUDIO_TIMEZONE,
+    timeZone: timezone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
   }).format(new Date());
 }
 
-export function weekdayInJohannesburg(isoDate: string): string {
+export function todayInJohannesburg(): string {
+  return todayInTimezone(STUDIO_TIMEZONE);
+}
+
+export function weekdayInTimezone(isoDate: string, timezone: string): string {
+  const [year, month, day] = isoDate.split("-").map(Number);
   return new Intl.DateTimeFormat("en-US", {
-    timeZone: STUDIO_TIMEZONE,
+    timeZone: timezone,
     weekday: "short",
-  }).format(new Date(`${isoDate}T12:00:00+02:00`));
+  }).format(new Date(Date.UTC(year, month - 1, day, 12, 0, 0)));
+}
+
+export function weekdayInJohannesburg(isoDate: string): string {
+  return weekdayInTimezone(isoDate, STUDIO_TIMEZONE);
 }
 
 export function isSunday(isoDate: string): boolean {

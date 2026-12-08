@@ -36,6 +36,7 @@ import {
   listPhotographers,
   updatePhotographer,
 } from "../services/photographers";
+import { getStudioSettings, saveStudioSettings, toPublishedSettings } from "../services/studioSettings";
 
 const router = Router();
 
@@ -173,6 +174,19 @@ router.get(
   "/admin/photographers/:id",
   asyncHandler(async (req, res) => {
     res.json(await getPhotographer(String(req.params.id)));
+  }),
+);
+
+router.get(
+  "/admin/settings",
+  asyncHandler(async (_req, res) => {
+    res.json(toPublishedSettings(await getStudioSettings()));
+  }),
+);
+router.put(
+  "/admin/settings",
+  asyncHandler(async (req, res) => {
+    res.json(await saveStudioSettings(req.body));
   }),
 );
 
