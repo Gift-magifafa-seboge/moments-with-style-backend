@@ -13,7 +13,8 @@ async function migrate(): Promise<void> {
     port: env.db.port,
     user: env.db.user,
     password: env.db.password,
-    multipleStatements: true,
+   multipleStatements: true,
+    ssl: {rejectUnauthorized: false},
   });
 
   await connection.query(

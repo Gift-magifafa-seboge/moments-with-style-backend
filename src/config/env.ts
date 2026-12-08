@@ -20,6 +20,9 @@ export const env = {
     password: process.env.DB_PASSWORD ?? "",
     database: required("DB_NAME", "moments_with_style"),
   },
+  studio: {
+    inbox: process.env.STUDIO_INBOX_EMAIL?.trim() || process.env.SMTP_REPLY_TO?.trim() || process.env.SMTP_FROM?.trim() || "",
+  },
   brevo: {
     apiKey: process.env.BREVO_API_KEY?.trim() || "",
     from: process.env.SMTP_FROM?.trim() || "",

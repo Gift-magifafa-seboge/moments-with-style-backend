@@ -7,6 +7,8 @@ export type MailMessage = {
   toName?: string;
   subject: string;
   text: string;
+  replyTo?: string;
+  replyToName?: string;
 };
 
 export async function sendEmail(message: MailMessage): Promise<void> {
@@ -24,7 +26,11 @@ export async function sendEmail(message: MailMessage): Promise<void> {
     body: JSON.stringify({
       sender: { name: env.brevo.senderName, email: env.brevo.from },
       to: [{ email: message.to, name: message.toName }],
-      replyTo: env.brevo.replyTo ? { email: env.brevo.replyTo } : undefined,
+      replyTo: message.replyTo
+        ? { email: message.replyTo, name: message.replyToName }
+        : env.brevo.replyTo
+          ? { email: env.brevo.replyTo }
+          : undefined,
       subject: message.subject,
       textContent: message.text,
     }),

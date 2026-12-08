@@ -37,6 +37,7 @@ import {
   updatePhotographer,
 } from "../services/photographers";
 import { getStudioSettings, saveStudioSettings, toPublishedSettings } from "../services/studioSettings";
+import { sendContactEnquiry } from "../services/contact";
 
 const router = Router();
 
@@ -61,6 +62,13 @@ router.get(
     res.json(
       await daySlots(String(req.query.date ?? ""), String(req.query.packageId ?? "")),
     );
+  }),
+);
+
+router.post(
+  "/contact",
+  asyncHandler(async (req, res) => {
+    res.status(201).json(await sendContactEnquiry(req.body));
   }),
 );
 
