@@ -5,6 +5,7 @@ import { pool } from "../config/database";
 import { env } from "../config/env";
 import { ensureAuthSchema } from "../services/adminAuth";
 import { ensureNotificationSchema } from "../services/notifications";
+import { ensureProofSchema } from "../services/paymentProof";
 import { ensureStudioSettings } from "../services/studioSettings";
 
 async function migrate(): Promise<void> {
@@ -29,6 +30,7 @@ async function migrate(): Promise<void> {
   await ensureAuthSchema();
   await ensureNotificationSchema();
   await ensureStudioSettings();
+  await ensureProofSchema();
   await pool.end();
   console.log(`Migrated ${env.db.database}`);
 }

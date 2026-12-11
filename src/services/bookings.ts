@@ -5,6 +5,14 @@ import { env } from "../config/env";
 import { HttpError } from "../http/errors";
 import { sendEmail } from "./mailer";
 import { recordOutboundNotification } from "./notifications";
+import {
+  ensureProofSchema,
+  expireUnpaidHolds,
+  mysqlDateTime,
+  newUploadToken,
+  proofSummary,
+} from "./paymentProof";
+import { markDepositReceived } from "./payments";
 import { getStudioSettings } from "./studioSettings";
 import {
   depositAmount,
@@ -153,6 +161,7 @@ export async function getBooking(id: string) {
       label: String(item.label),
       createdAt: String(item.createdAt),
     })),
+    proof: await proofSummary(id),
   };
 }
 
@@ -164,9 +173,13 @@ type PublicBookingBody = {
   attendees?: { name?: string }[];
   acceptedPolicies?: boolean;
   timezone?: string;
+  wantsMakeup?: boolean;
+  wantsBalloons?: boolean;
 };
 
 export async function createPublicBooking(body: PublicBookingBody) {
+  await ensureProofSchema();
+  await expireUnpaidHolds();
   if (!body.packageId || !/^\d{4}-\d{2}-\d{2}$/.test(body.date ?? "")) {
     throw new HttpError(400, "Package and a valid shoot date are required");
   }
@@ -182,8 +195,14 @@ export async function createPublicBooking(body: PublicBookingBody) {
   if (settings.closedWeekdays.includes(weekday)) {
     throw new HttpError(400, `The studio is closed on ${settings.closedDaysLabel}`);
   }
-  if (body.date! < todayInTimezone(settings.timezone)) {
+  const today = todayInTimezone(settings.timezone);
+  if (body.date! < today) {
     throw new HttpError(400, "The shoot date is in the past");
+  }
+  const wantsMakeup = Boolean(body.wantsMakeup);
+  const wantsBalloons = Boolean(body.wantsBalloons);
+  if (wantsBalloons && body.date === today) {
+    throw new HttpError(400, "Balloons must be requested by the day before the shoot.");
   }
 
   const [packages] = await pool.query<RowDataPacket[]>(
@@ -215,7 +234,10 @@ export async function createPublicBooking(body: PublicBookingBody) {
   const deposit = depositAmount(total);
   const bookingId = randomUUID();
   const clientId = randomUUID();
+  const paymentId = randomUUID();
   const reference = `MWS-${randomUUID().slice(0, 8).toUpperCase()}`;
+  const upload = newUploadToken();
+  const proofDue = new Date(Date.now() + 15 * 60 * 1000);
 
   const connection = await pool.getConnection();
   try {
@@ -228,8 +250,8 @@ export async function createPublicBooking(body: PublicBookingBody) {
       `INSERT INTO bookings (
         id, reference, client_id, package_id, shoot_date, shoot_time, duration_minutes,
         buffer_minutes, status, payment_status, total_amount, deposit_amount, remaining_balance,
-        customer_notes, timezone
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_approval', 'deposit_pending', ?, ?, ?, ?, ?)`,
+        customer_notes, wants_makeup, wants_balloons, timezone
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_approval', 'deposit_pending', ?, ?, ?, ?, ?, ?, ?)`,
       [
         bookingId,
         reference,
@@ -243,7 +265,23 @@ export async function createPublicBooking(body: PublicBookingBody) {
         deposit,
         total - deposit,
         customer.notes?.trim() || null,
+        wantsMakeup ? 1 : 0,
+        wantsBalloons ? 1 : 0,
         body.timezone || settings.timezone,
+      ],
+    );
+    await connection.query(
+      `INSERT INTO payments (
+        id, reference, booking_id, amount, currency, record_status, method, payment_type,
+        proof_due_at, upload_token_hash
+      ) VALUES (?, ?, ?, ?, 'ZAR', 'pending', 'EFT', 'deposit', ?, ?)`,
+      [
+        paymentId,
+        `${reference}-DEP`,
+        bookingId,
+        deposit,
+        mysqlDateTime(proofDue),
+        upload.hash,
       ],
     );
     for (const name of names) {
@@ -267,15 +305,20 @@ export async function createPublicBooking(body: PublicBookingBody) {
   const when = body.time
     ? `${formatShootDate(body.date!, settings.timezone)} at ${body.time}`
     : formatShootDate(body.date!, settings.timezone);
-  const subject = `We received your booking request ${reference}`;
+  const bank = bankDetails();
+  const subject = `Pay the deposit for ${reference} within 15 minutes`;
   const text = [
     `Hello ${customer.fullName.trim()},`,
     "",
-    "We have received your booking request. We will get back to you after we have reviewed and confirmed it.",
+    "We have received your booking request. Pay the 50% deposit within 15 minutes and upload the proof of payment on the booking page. If the proof is not uploaded in time, this time is released.",
     "",
     `Reference: ${reference}`,
     `Package: ${String(pkg.name)}`,
     `Session: ${when}`,
+    `Deposit: ${formatZar(deposit)}`,
+    "",
+    "Pay by EFT. Use the booking reference as the payment reference.",
+    bank.text,
     "",
     settings.studioName,
   ].join("\n");
@@ -326,15 +369,21 @@ export async function createPublicBooking(body: PublicBookingBody) {
   return {
     ok: true,
     status: "pending_approval" as const,
-    message: "Booking request received. The studio will review it.",
+    message: "Booking request received. Pay the deposit and upload proof within 15 minutes.",
     emailSent,
     reference,
     packageId: body.packageId,
     date: body.date,
     time: body.time ?? null,
     depositAmount: deposit,
-    paymentInstructions: "Pay the deposit by EFT after the studio approves the request.",
-    nextSteps: ["Wait for studio approval", "Pay the 50% deposit when requested"],
+    paymentInstructions: bank.text,
+    bank: bank.fields,
+    proofToken: upload.token,
+    proofDueAt: proofDue.toISOString(),
+    nextSteps: [
+      "Pay the deposit by EFT within 15 minutes",
+      "Upload the proof of payment on this page",
+    ],
   };
 }
 
@@ -350,10 +399,7 @@ async function slotIsFree(
 }
 
 async function studioCapacity(): Promise<number> {
-  const [rows] = await pool.query<RowDataPacket[]>(
-    "SELECT COUNT(*) AS total FROM photographers WHERE is_active = 1",
-  );
-  return Math.max(1, Number(rows[0]?.total ?? 0));
+  return 1;
 }
 
 async function overlappingCount(
@@ -365,7 +411,7 @@ async function overlappingCount(
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT TIME_FORMAT(shoot_time, '%H:%i') AS shootTime, duration_minutes AS durationMinutes, buffer_minutes AS bufferMinutes
      FROM bookings
-     WHERE shoot_date = ? AND shoot_time IS NOT NULL AND status NOT IN ('cancelled', 'rejected')`,
+     WHERE shoot_date = ? AND shoot_time IS NOT NULL AND status NOT IN ('cancelled', 'rejected', 'expired')`,
     [date],
   );
   const buffer = bufferMinutes ?? (await getStudioSettings()).sessionBufferMinutes;
@@ -397,18 +443,32 @@ function formatZar(amount: number): string {
   return `R${amount.toLocaleString("en-ZA")}`;
 }
 
-function depositInstructions(): string {
+function bankDetails(): {
+  text: string;
+  fields: {
+    name: string;
+    accountName: string;
+    accountNumber: string;
+    branchCode: string;
+    accountType: string;
+  };
+} {
   const bank = env.bank;
-  if (!bank.name || !bank.accountName || !bank.accountNumber || !bank.branchCode || !bank.accountType) {
-    throw new Error("Studio bank details are missing from the backend environment.");
-  }
-  return [
-    `Bank: ${bank.name}`,
-    `Account name: ${bank.accountName}`,
-    `Account number: ${bank.accountNumber}`,
-    `Branch code: ${bank.branchCode}`,
-    `Account type: ${bank.accountType}`,
+  const fields = {
+    name: bank.name,
+    accountName: bank.accountName,
+    accountNumber: bank.accountNumber,
+    branchCode: bank.branchCode,
+    accountType: bank.accountType,
+  };
+  const text = [
+    `Bank: ${fields.name || "Not configured"}`,
+    `Account name: ${fields.accountName || "Not configured"}`,
+    `Account number: ${fields.accountNumber || "Not configured"}`,
+    `Branch code: ${fields.branchCode || "Not configured"}`,
+    `Account type: ${fields.accountType || "Not configured"}`,
   ].join("\n");
+  return { text, fields };
 }
 
 async function ensureDepositPayment(bookingId: string, reference: string, amount: number) {
@@ -433,10 +493,10 @@ async function recordEmailNotification(
 ) {
   await recordOutboundNotification({
     bookingId: booking.id,
-    title: sent ? "Deposit email sent" : "Deposit email failed",
+    title: sent ? "Approval email sent" : "Approval email failed",
     message: sent
-      ? `Deposit request emailed to ${booking.customerEmail} for ${booking.reference}.`
-      : `Deposit email could not be sent. ${error ?? "Unknown email error"}`,
+      ? `Approval email sent to ${booking.customerEmail} for ${booking.reference}.`
+      : `Approval email could not be sent. ${error ?? "Unknown email error"}`,
     type: "booking_approved",
     category: "booking",
     channel: "email",
@@ -455,29 +515,38 @@ export async function approveBooking(id: string) {
   if (booking.status !== "pending_approval") {
     throw new HttpError(409, "Only a booking waiting for review can be approved.");
   }
+  const proof = await proofSummary(id);
+  if (!proof) {
+    throw new HttpError(409, "Proof of payment must be uploaded before this booking can be approved.");
+  }
 
-  await setBookingStatus(id, "awaiting_deposit");
+  const [moved] = await pool.query<ResultSetHeader>(
+    "UPDATE bookings SET status = 'awaiting_deposit' WHERE id = ? AND status = 'pending_approval'",
+    [id],
+  );
+  if (moved.affectedRows === 0) {
+    throw new HttpError(409, "Only a booking waiting for review can be approved.");
+  }
   await ensureDepositPayment(id, booking.reference, Number(booking.depositAmount));
+  const received = await markDepositReceived(id);
 
   const settings = await getStudioSettings();
   const when = booking.shootTime
     ? `${formatShootDate(booking.shootDate, settings.timezone)} at ${booking.shootTime}`
     : formatShootDate(booking.shootDate, settings.timezone);
-  const subject = `Booking ${booking.reference} is approved — deposit due`;
+  const subject = `Booking ${booking.reference} is confirmed`;
   const text = [
     `Hello ${booking.customerName},`,
     "",
-    "Your Moments With Style booking is approved. Pay the 50% deposit by EFT to secure the session, then reply to this email with the proof of payment.",
+    "Your Moments With Style booking is confirmed. We have reviewed your proof of payment and recorded the deposit as received.",
     "",
     `Reference: ${booking.reference}`,
     `Package: ${booking.packageName}`,
     `Session: ${when}`,
-    `Deposit: ${formatZar(Number(booking.depositAmount))}`,
+    `Deposit received: ${formatZar(Number(booking.depositAmount))}`,
+    `Remaining balance: ${formatZar(Number(booking.remainingBalance))}`,
     "",
-    "Pay by EFT. Use the booking reference as the payment reference.",
-    depositInstructions(),
-    "",
-    "Moments With Style",
+    settings.studioName,
   ].join("\n");
 
   try {
@@ -490,18 +559,18 @@ export async function approveBooking(id: string) {
     await recordEmailNotification(booking, true, subject, text, null);
     return {
       ok: true,
-      status: "awaiting_deposit" as const,
+      status: received.status,
       emailSent: true,
-      message: "Booking approved. The deposit email was sent.",
+      message: "Booking approved. The deposit is marked received.",
     };
   } catch (error) {
     const reason = error instanceof Error ? error.message : "Unknown email error";
     await recordEmailNotification(booking, false, subject, text, reason);
     return {
       ok: true,
-      status: "awaiting_deposit" as const,
+      status: received.status,
       emailSent: false,
-      message: `Booking approved. The deposit email could not be sent. ${reason}`,
+      message: `Booking approved and the deposit is marked received. The confirmation email could not be sent. ${reason}`,
     };
   }
 }
