@@ -2,6 +2,7 @@ import type { RowDataPacket } from "mysql2";
 import { pool } from "../config/database";
 import { HttpError } from "../http/errors";
 import { overlappingCount, studioCapacity } from "./bookings";
+import { expireUnpaidHolds } from "./paymentProof";
 import { getStudioSettings } from "./studioSettings";
 import { minutesToTime, todayInTimezone, weekdayInTimezone } from "../studio/rules";
 
@@ -10,6 +11,7 @@ function isClosed(date: string, timezone: string, closedWeekdays: string[]): boo
 }
 
 export async function monthAvailability(month: string, packageId: string) {
+  await expireUnpaidHolds();
   if (!/^\d{4}-\d{2}$/.test(month)) throw new HttpError(400, "month must be YYYY-MM");
   const settings = await getStudioSettings();
   const [yearText, monthText] = month.split("-");
@@ -30,6 +32,7 @@ export async function monthAvailability(month: string, packageId: string) {
 }
 
 export async function daySlots(date: string, packageId: string) {
+  await expireUnpaidHolds();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new HttpError(400, "date must be YYYY-MM-DD");
   const settings = await getStudioSettings();
   if (isClosed(date, settings.timezone, settings.closedWeekdays) || date < todayInTimezone(settings.timezone)) {

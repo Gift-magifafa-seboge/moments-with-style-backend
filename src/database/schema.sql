@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS bookings (
     'confirmed',
     'cancelled',
     'rejected',
-    'completed'
+    'completed',
+    'expired'
   ) NOT NULL DEFAULT 'pending_approval',
   payment_status ENUM(
     'unpaid',
@@ -71,6 +72,8 @@ CREATE TABLE IF NOT EXISTS bookings (
   deposit_amount INT NOT NULL,
   remaining_balance INT NOT NULL,
   customer_notes TEXT NULL,
+  wants_makeup TINYINT(1) NOT NULL DEFAULT 0,
+  wants_balloons TINYINT(1) NOT NULL DEFAULT 0,
   timezone VARCHAR(64) NOT NULL DEFAULT 'Africa/Johannesburg',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -103,8 +106,21 @@ CREATE TABLE IF NOT EXISTS payments (
   record_status ENUM('pending', 'proof_submitted', 'verified', 'rejected') NOT NULL DEFAULT 'pending',
   method VARCHAR(40) NULL,
   payment_type VARCHAR(40) NULL,
+  proof_due_at DATETIME NULL,
+  upload_token_hash CHAR(64) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_payments_booking FOREIGN KEY (booking_id) REFERENCES bookings(id)
+);
+
+CREATE TABLE IF NOT EXISTS payment_proofs (
+  id CHAR(36) PRIMARY KEY,
+  payment_id CHAR(36) NOT NULL UNIQUE,
+  file_name VARCHAR(200) NOT NULL,
+  mime_type VARCHAR(80) NOT NULL,
+  size_bytes INT NOT NULL,
+  file_data MEDIUMBLOB NOT NULL,
+  uploaded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_proofs_payment FOREIGN KEY (payment_id) REFERENCES payments(id)
 );
 
 CREATE TABLE IF NOT EXISTS admins (

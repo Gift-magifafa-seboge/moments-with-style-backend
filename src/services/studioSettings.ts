@@ -46,7 +46,7 @@ const DEFAULTS = {
   openTime: "08:00",
   closeTime: "17:00",
   timezone: "Africa/Johannesburg",
-  sessionBufferMinutes: 15,
+  sessionBufferMinutes: 5,
   maxFreeAttendees: 4,
 };
 
@@ -114,6 +114,8 @@ export function toPublishedSettings(schedule: StudioSchedule): StudioSettings {
   };
 }
 
+let legacyBufferAdjusted = false;
+
 export async function ensureStudioSettings(): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS studio_settings (
@@ -134,7 +136,15 @@ export async function ensureStudioSettings(): Promise<void> {
     )
   `);
   const [rows] = await pool.query<RowDataPacket[]>("SELECT id FROM studio_settings WHERE id = 1");
-  if (rows[0]) return;
+  if (rows[0]) {
+    if (!legacyBufferAdjusted) {
+      legacyBufferAdjusted = true;
+      await pool.query(
+        "UPDATE studio_settings SET session_buffer_minutes = 5 WHERE id = 1 AND session_buffer_minutes = 15",
+      );
+    }
+    return;
+  }
   await pool.query(
     `INSERT INTO studio_settings (
        id, studio_name, whatsapp_display, whatsapp_e164, address_lines, maps_query,

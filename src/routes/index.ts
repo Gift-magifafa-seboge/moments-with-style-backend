@@ -38,6 +38,7 @@ import {
 } from "../services/photographers";
 import { getStudioSettings, saveStudioSettings, toPublishedSettings } from "../services/studioSettings";
 import { sendContactEnquiry } from "../services/contact";
+import { readProofFile, savePaymentProof } from "../services/paymentProof";
 
 const router = Router();
 
@@ -45,6 +46,20 @@ router.post(
   "/bookings",
   asyncHandler(async (req, res) => {
     res.status(201).json(await createPublicBooking(req.body));
+  }),
+);
+router.post(
+  "/bookings/:reference/proof",
+  asyncHandler(async (req, res) => {
+    res.status(201).json(
+      await savePaymentProof({
+        reference: String(req.params.reference),
+        token: String(req.body?.token ?? ""),
+        fileName: String(req.body?.fileName ?? ""),
+        mimeType: String(req.body?.mimeType ?? ""),
+        dataBase64: String(req.body?.dataBase64 ?? ""),
+      }),
+    );
   }),
 );
 
@@ -80,6 +95,18 @@ router.get(
   "/admin/bookings",
   asyncHandler(async (req, res) => {
     res.json(await listBookings(req.query as Record<string, unknown>));
+  }),
+);
+router.get(
+  "/admin/bookings/:id/proof",
+  asyncHandler(async (req, res) => {
+    const proof = await readProofFile(String(req.params.id));
+    res.setHeader("Content-Type", proof.mimeType);
+    res.setHeader(
+      "Content-Disposition",
+      `inline; filename="${proof.fileName.replace(/"/g, "")}"`,
+    );
+    res.send(proof.data);
   }),
 );
 router.get(
