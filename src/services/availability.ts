@@ -47,19 +47,31 @@ export async function daySlots(date: string, packageId: string) {
   if (!duration) throw new HttpError(400, "Unknown package");
 
   const capacity = await studioCapacity();
-  const slots = [];
+  const buffer = settings.sessionBufferMinutes;
+  const span = duration + buffer;
+
+  // Candidate starts every 15 minutes that do not collide with existing bookings.
+  const candidates: number[] = [];
   for (
     let start = settings.openMinutes;
     start + duration <= settings.closeMinutes;
     start += 15
   ) {
-    const overlaps = await overlappingCount(date, start, duration, settings.sessionBufferMinutes);
-    if (overlaps < capacity) {
-      slots.push({
-        startTime: minutesToTime(start),
-        endTime: minutesToTime(start + duration),
-      });
-    }
+    const overlaps = await overlappingCount(date, start, duration, buffer);
+    if (overlaps < capacity) candidates.push(start);
   }
-  return slots;
+
+  // Pack so offered slots do not mutually overlap when capacity is limited.
+  // With capacity 1 this yields non-overlapping starts (session + buffer).
+  const packed: number[] = [];
+  for (const start of candidates) {
+    const end = start + span;
+    const conflicts = packed.filter((taken) => start < taken + span && taken < end).length;
+    if (conflicts < capacity) packed.push(start);
+  }
+
+  return packed.map((start) => ({
+    startTime: minutesToTime(start),
+    endTime: minutesToTime(start + duration),
+  }));
 }
