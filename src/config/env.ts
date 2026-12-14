@@ -46,10 +46,10 @@ export const env = {
     seedPassword: process.env.ADMIN_SEED_PASSWORD?.trim() || "StudioAdmin123",
   },
   bank: {
-    name: process.env.BANK_NAME?.trim() || "",
-    accountName: process.env.BANK_ACCOUNT_NAME?.trim() || "",
-    accountNumber: process.env.BANK_ACCOUNT_NUMBER?.trim() || "",
-    branchCode: process.env.BANK_BRANCH_CODE?.trim() || "",
-    accountType: process.env.BANK_ACCOUNT_TYPE?.trim() || "",
+    name: process.env.BANK_NAME?.trim() || "Capitec Bank",
+    accountName: process.env.BANK_ACCOUNT_NAME?.trim() || "Ms Makweng",
+    accountNumber: process.env.BANK_ACCOUNT_NUMBER?.trim() || "1515227330",
+    branchCode: process.env.BANK_BRANCH_CODE?.trim() || "470010",
+    accountType: process.env.BANK_ACCOUNT_TYPE?.trim() || "Savings",
   },
 };
