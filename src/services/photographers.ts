@@ -166,7 +166,7 @@ export async function getPhotographer(id: string) {
     bookings,
     upcomingSessions,
     availability: {
-      workingDays: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+      workingDays: ["Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
       workingHours: {
         start: settings.openTime,
         end: settings.closeTime,

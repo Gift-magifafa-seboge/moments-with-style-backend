@@ -40,9 +40,9 @@ const DEFAULTS = {
   whatsappE164: "27824738066",
   addressLines: ["296 Francis Baard", "Prime Towers", "4th Floor, 403", "Pretoria CBD"],
   mapsQuery: "296 Francis Baard, Prime Towers, Pretoria CBD",
-  operatingDaysLabel: "Monday–Saturday",
-  closedDaysLabel: "Sunday",
-  closedWeekdays: ["Sun"],
+  operatingDaysLabel: "Tuesday–Sunday",
+  closedDaysLabel: "Monday",
+  closedWeekdays: ["Mon"],
   openTime: "08:00",
   closeTime: "17:00",
   timezone: "Africa/Johannesburg",
@@ -69,7 +69,7 @@ export function weekdaysFromLabel(label: string): string[] {
   const found = Object.entries(DAY_TO_SHORT)
     .filter(([name, short]) => new RegExp(`\\b${name}\\b|\\b${short}\\b`, "i").test(label))
     .map(([, short]) => short);
-  return found.length ? found : ["Sun"];
+  return found.length ? found : ["Mon"];
 }
 
 function toSchedule(row: RowDataPacket): StudioSchedule {
@@ -114,7 +114,7 @@ export function toPublishedSettings(schedule: StudioSchedule): StudioSettings {
   };
 }
 
-let legacyBufferAdjusted = false;
+let legacyScheduleAdjusted = false;
 
 export async function ensureStudioSettings(): Promise<void> {
   await pool.query(`
@@ -137,11 +137,18 @@ export async function ensureStudioSettings(): Promise<void> {
   `);
   const [rows] = await pool.query<RowDataPacket[]>("SELECT id FROM studio_settings WHERE id = 1");
   if (rows[0]) {
-    if (!legacyBufferAdjusted) {
-      legacyBufferAdjusted = true;
+    if (!legacyScheduleAdjusted) {
+      legacyScheduleAdjusted = true;
       // Align live DB with the published 15-minute studio reset.
       await pool.query(
         "UPDATE studio_settings SET session_buffer_minutes = 15 WHERE id = 1 AND session_buffer_minutes = 5",
+      );
+      // Studio is closed Mondays (was Sunday).
+      await pool.query(
+        `UPDATE studio_settings
+         SET operating_days_label = ?, closed_days_label = ?, closed_weekdays = ?
+         WHERE id = 1 AND closed_weekdays = 'Sun'`,
+        [DEFAULTS.operatingDaysLabel, DEFAULTS.closedDaysLabel, DEFAULTS.closedWeekdays.join(",")],
       );
     }
     return;
