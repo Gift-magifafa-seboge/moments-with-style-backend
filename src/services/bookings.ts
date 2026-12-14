@@ -306,11 +306,13 @@ export async function createPublicBooking(body: PublicBookingBody) {
     ? `${formatShootDate(body.date!, settings.timezone)} at ${body.time}`
     : formatShootDate(body.date!, settings.timezone);
   const bank = bankDetails();
-  const subject = `Pay the deposit for ${reference} within 15 minutes`;
+  const subject = `We received your booking ${reference} — please pay the deposit`;
   const text = [
     `Hello ${customer.fullName.trim()},`,
     "",
-    "We have received your booking request. Pay the 50% deposit within 15 minutes and upload the proof of payment on the booking page. If the proof is not uploaded in time, this time is released.",
+    "We have received your booking request. Please proceed with paying the 50% deposit by EFT and upload your proof of payment on the booking page within 15 minutes.",
+    "",
+    "If the proof is not uploaded in time, the booking will not go through and this time will be released.",
     "",
     `Reference: ${reference}`,
     `Package: ${String(pkg.name)}`,
@@ -369,7 +371,8 @@ export async function createPublicBooking(body: PublicBookingBody) {
   return {
     ok: true,
     status: "pending_approval" as const,
-    message: "Booking request received. Pay the deposit and upload proof within 15 minutes.",
+    message:
+      "We have received your booking. Please proceed with paying the deposit and upload proof within 15 minutes.",
     emailSent,
     reference,
     packageId: body.packageId,

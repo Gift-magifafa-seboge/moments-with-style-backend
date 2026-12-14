@@ -38,7 +38,11 @@ import {
 } from "../services/photographers";
 import { getStudioSettings, saveStudioSettings, toPublishedSettings } from "../services/studioSettings";
 import { sendContactEnquiry } from "../services/contact";
-import { readProofFile, savePaymentProof } from "../services/paymentProof";
+import {
+  readProofFile,
+  releaseExpiredHold,
+  savePaymentProof,
+} from "../services/paymentProof";
 
 const router = Router();
 
@@ -58,6 +62,17 @@ router.post(
         fileName: String(req.body?.fileName ?? ""),
         mimeType: String(req.body?.mimeType ?? ""),
         dataBase64: String(req.body?.dataBase64 ?? ""),
+      }),
+    );
+  }),
+);
+router.post(
+  "/bookings/:reference/expire",
+  asyncHandler(async (req, res) => {
+    res.json(
+      await releaseExpiredHold({
+        reference: String(req.params.reference),
+        token: String(req.body?.token ?? ""),
       }),
     );
   }),

@@ -2,6 +2,13 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { RowDataPacket } from "mysql2";
 import { pool } from "../config/database";
 import { HttpError } from "../http/errors";
+import { sendEmail } from "./mailer";
+import { recordOutboundNotification } from "./notifications";
+import { getStudioSettings } from "./studioSettings";
+
+function formatZar(amount: number): string {
+  return `R${amount.toLocaleString("en-ZA")}`;
+}
 
 const MAX_PROOF_BYTES = 2 * 1024 * 1024;
 const ALLOWED_MIME = new Set(["image/jpeg", "image/png", "application/pdf"]);
@@ -73,18 +80,190 @@ export async function ensureProofSchema(): Promise<void> {
   `);
 }
 
-export async function expireUnpaidHolds(): Promise<void> {
+type ExpirableHold = RowDataPacket & {
+  id: string;
+  reference: string;
+  depositAmount: number;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+};
+
+async function notifyHoldExpired(row: ExpirableHold, studioName: string): Promise<void> {
+  const subject = `Booking ${row.reference} did not go through`;
+  const text = [
+    `Hello ${row.customerName},`,
+    "",
+    "Your booking did not go through. The 15-minute window to upload proof of payment ended without a deposit proof, so this time has been released.",
+    "",
+    `Reference: ${row.reference}`,
+    `Deposit that was due: ${formatZar(Number(row.depositAmount))}`,
+    "",
+    "You are welcome to start a new booking on our website when you are ready.",
+    "",
+    studioName,
+  ].join("\n");
+
+  try {
+    await sendEmail({
+      to: row.customerEmail,
+      toName: row.customerName,
+      subject,
+      text,
+    });
+    await recordOutboundNotification({
+      bookingId: row.id,
+      title: "Booking expired email sent",
+      message: `Expiry email sent to ${row.customerEmail} for ${row.reference}.`,
+      type: "booking_expired",
+      category: "booking",
+      channel: "email",
+      recipientName: row.customerName,
+      recipientEmail: row.customerEmail,
+      recipientPhone: row.customerPhone,
+      subject,
+      outboundBody: text,
+      sent: true,
+      error: null,
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Unknown email error";
+    await recordOutboundNotification({
+      bookingId: row.id,
+      title: "Booking expired email failed",
+      message: `Expiry email could not be sent. ${reason}`,
+      type: "booking_expired",
+      category: "booking",
+      channel: "email",
+      recipientName: row.customerName,
+      recipientEmail: row.customerEmail,
+      recipientPhone: row.customerPhone,
+      subject,
+      outboundBody: text,
+      sent: false,
+      error: reason,
+    });
+  }
+}
+
+export async function expireUnpaidHolds(): Promise<number> {
   await ensureProofSchema();
-  await pool.query(
-    `UPDATE bookings b
+  const [rows] = await pool.query<ExpirableHold[]>(
+    `SELECT b.id, b.reference, b.deposit_amount AS depositAmount,
+            c.full_name AS customerName, c.email AS customerEmail, c.phone AS customerPhone
+     FROM bookings b
+     JOIN clients c ON c.id = b.client_id
      JOIN payments p ON p.booking_id = b.id AND p.payment_type = 'deposit'
      LEFT JOIN payment_proofs pp ON pp.payment_id = p.id
-     SET b.status = 'expired'
      WHERE b.status = 'pending_approval'
        AND p.proof_due_at IS NOT NULL
        AND p.proof_due_at < UTC_TIMESTAMP()
        AND pp.id IS NULL`,
   );
+  if (!rows.length) return 0;
+
+  const ids = rows.map((row) => row.id);
+  await pool.query(`UPDATE bookings SET status = 'expired' WHERE id IN (?)`, [ids]);
+  await pool.query(
+    `UPDATE payments
+     SET record_status = 'rejected'
+     WHERE booking_id IN (?)
+       AND payment_type = 'deposit'
+       AND record_status = 'pending'`,
+    [ids],
+  );
+
+  const settings = await getStudioSettings();
+  for (const row of rows) {
+    await pool.query(
+      "INSERT INTO booking_activity (id, booking_id, label) VALUES (?, ?, ?)",
+      [randomUUID(), row.id, "Booking expired — deposit proof not uploaded in time"],
+    );
+    await notifyHoldExpired(row, settings.studioName);
+  }
+  return rows.length;
+}
+
+export async function releaseExpiredHold(input: {
+  reference: string;
+  token: string;
+}): Promise<{ ok: true; expired: boolean; message: string }> {
+  await ensureProofSchema();
+  const token = input.token.trim();
+  if (!token) throw new HttpError(400, "Upload token is required");
+  const hash = createHash("sha256").update(token).digest("hex");
+
+  const [rows] = await pool.query<
+    (ExpirableHold & {
+      status: string;
+      tokenHash: string | null;
+      proofDueAt: string | null;
+      proofId: string | null;
+    })[]
+  >(
+    `SELECT b.id, b.reference, b.status, b.deposit_amount AS depositAmount,
+            c.full_name AS customerName, c.email AS customerEmail, c.phone AS customerPhone,
+            p.proof_due_at AS proofDueAt, p.upload_token_hash AS tokenHash, pp.id AS proofId
+     FROM bookings b
+     JOIN clients c ON c.id = b.client_id
+     JOIN payments p ON p.booking_id = b.id AND p.payment_type = 'deposit'
+     LEFT JOIN payment_proofs pp ON pp.payment_id = p.id
+     WHERE b.reference = ?
+     LIMIT 1`,
+    [input.reference],
+  );
+  const row = rows[0];
+  if (!row || row.tokenHash !== hash) {
+    throw new HttpError(403, "This upload link is not valid.");
+  }
+  if (row.proofId) {
+    return {
+      ok: true,
+      expired: false,
+      message: "Proof of payment is already uploaded.",
+    };
+  }
+  if (row.status === "expired" || row.status === "rejected" || row.status === "cancelled") {
+    return {
+      ok: true,
+      expired: true,
+      message: "This booking did not go through. The time has been released.",
+    };
+  }
+
+  const due = row.proofDueAt
+    ? new Date(`${String(row.proofDueAt).replace(" ", "T")}Z`)
+    : null;
+  if (!due || Number.isNaN(due.getTime()) || due.getTime() > Date.now()) {
+    await expireUnpaidHolds();
+    return {
+      ok: true,
+      expired: false,
+      message: "The upload window is still open.",
+    };
+  }
+
+  await pool.query("UPDATE bookings SET status = 'expired' WHERE id = ? AND status = 'pending_approval'", [
+    row.id,
+  ]);
+  await pool.query(
+    `UPDATE payments
+     SET record_status = 'rejected'
+     WHERE booking_id = ? AND payment_type = 'deposit' AND record_status = 'pending'`,
+    [row.id],
+  );
+  await pool.query(
+    "INSERT INTO booking_activity (id, booking_id, label) VALUES (?, ?, ?)",
+    [randomUUID(), row.id, "Booking expired — deposit proof not uploaded in time"],
+  );
+  const settings = await getStudioSettings();
+  await notifyHoldExpired(row, settings.studioName);
+
+  return {
+    ok: true,
+    expired: true,
+    message: "This booking did not go through. The time has been released.",
+  };
 }
 
 type ProofRow = RowDataPacket & {
@@ -165,9 +344,12 @@ export async function savePaymentProof(input: {
   const hash = createHash("sha256").update(token).digest("hex");
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT p.id AS paymentId, p.proof_due_at AS proofDueAt, p.upload_token_hash AS tokenHash,
-            b.status, pp.id AS proofId
+            b.id AS bookingId, b.reference, b.status, b.deposit_amount AS depositAmount,
+            c.full_name AS customerName, c.email AS customerEmail, c.phone AS customerPhone,
+            pp.id AS proofId
      FROM payments p
      JOIN bookings b ON b.id = p.booking_id
+     JOIN clients c ON c.id = b.client_id
      LEFT JOIN payment_proofs pp ON pp.payment_id = p.id
      WHERE b.reference = ? AND p.payment_type = 'deposit'
      LIMIT 1`,
@@ -197,5 +379,68 @@ export async function savePaymentProof(input: {
   await pool.query("UPDATE payments SET record_status = 'proof_submitted' WHERE id = ?", [
     row.paymentId,
   ]);
-  return { ok: true, message: "Proof of payment received. The studio will review it." };
+  await pool.query(
+    "INSERT INTO booking_activity (id, booking_id, label) VALUES (?, ?, ?)",
+    [randomUUID(), row.bookingId, "Deposit proof uploaded"],
+  );
+
+  const settings = await getStudioSettings();
+  const subject = `We received your deposit proof for ${String(row.reference)}`;
+  const text = [
+    `Hello ${String(row.customerName)},`,
+    "",
+    "Thank you — we have received your deposit proof of payment. Our team will review it and get back to you by email once the review is complete.",
+    "",
+    `Reference: ${String(row.reference)}`,
+    `Deposit: ${formatZar(Number(row.depositAmount))}`,
+    "",
+    settings.studioName,
+  ].join("\n");
+
+  try {
+    await sendEmail({
+      to: String(row.customerEmail),
+      toName: String(row.customerName),
+      subject,
+      text,
+    });
+    await recordOutboundNotification({
+      bookingId: String(row.bookingId),
+      title: "Deposit proof received email sent",
+      message: `Proof confirmation email sent to ${String(row.customerEmail)} for ${String(row.reference)}.`,
+      type: "payment_proof_submitted",
+      category: "payment",
+      channel: "email",
+      recipientName: String(row.customerName),
+      recipientEmail: String(row.customerEmail),
+      recipientPhone: String(row.customerPhone),
+      subject,
+      outboundBody: text,
+      sent: true,
+      error: null,
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Unknown email error";
+    await recordOutboundNotification({
+      bookingId: String(row.bookingId),
+      title: "Deposit proof received email failed",
+      message: `Proof confirmation email could not be sent. ${reason}`,
+      type: "payment_proof_submitted",
+      category: "payment",
+      channel: "email",
+      recipientName: String(row.customerName),
+      recipientEmail: String(row.customerEmail),
+      recipientPhone: String(row.customerPhone),
+      subject,
+      outboundBody: text,
+      sent: false,
+      error: reason,
+    });
+  }
+
+  return {
+    ok: true,
+    message:
+      "Done. We received your deposit proof and will get back to you by email after we have reviewed it.",
+  };
 }
