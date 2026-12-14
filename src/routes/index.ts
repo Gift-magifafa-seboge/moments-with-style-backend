@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { asyncHandler } from "../http/asyncHandler";
+import { rateLimit } from "../middleware/rateLimit";
 import { requireAdmin } from "../middleware/requireAdmin";
 import authRoutes from "./authRoutes";
 import { daySlots, monthAvailability } from "../services/availability";
@@ -48,12 +49,24 @@ const router = Router();
 
 router.post(
   "/bookings",
+  rateLimit({
+    name: "booking-create",
+    windowMs: 15 * 60 * 1000,
+    max: 8,
+    message: "Too many booking requests. Please wait a few minutes and try again.",
+  }),
   asyncHandler(async (req, res) => {
     res.status(201).json(await createPublicBooking(req.body));
   }),
 );
 router.post(
   "/bookings/:reference/proof",
+  rateLimit({
+    name: "booking-proof",
+    windowMs: 15 * 60 * 1000,
+    max: 12,
+    message: "Too many proof uploads. Please wait a few minutes and try again.",
+  }),
   asyncHandler(async (req, res) => {
     res.status(201).json(
       await savePaymentProof({
@@ -68,6 +81,11 @@ router.post(
 );
 router.post(
   "/bookings/:reference/expire",
+  rateLimit({
+    name: "booking-expire",
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+  }),
   asyncHandler(async (req, res) => {
     res.json(
       await releaseExpiredHold({
@@ -97,6 +115,12 @@ router.get(
 
 router.post(
   "/contact",
+  rateLimit({
+    name: "contact",
+    windowMs: 15 * 60 * 1000,
+    max: 6,
+    message: "Too many enquiries. Please wait a few minutes or message us on WhatsApp.",
+  }),
   asyncHandler(async (req, res) => {
     res.status(201).json(await sendContactEnquiry(req.body));
   }),
