@@ -23,6 +23,12 @@ export const env = {
       ],
     ),
   ),
+  /** Public website origin used in customer emails (proof upload links). */
+  publicSiteUrl: (
+    process.env.PUBLIC_SITE_URL?.trim() ||
+    process.env.CORS_ORIGIN?.split(",")[0]?.trim() ||
+    "https://moments-with-style-frontend.vercel.app"
+  ).replace(/\/$/, ""),
   db: {
     host: required("DB_HOST", "localhost"),
     port: Number(process.env.DB_PORT ?? 3306),

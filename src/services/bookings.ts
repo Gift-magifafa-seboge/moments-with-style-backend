@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
+import type { PoolConnection } from "mysql2/promise";
 import { pool } from "../config/database";
 import { env } from "../config/env";
 import { HttpError } from "../http/errors";
@@ -213,14 +214,11 @@ export async function createPublicBooking(body: PublicBookingBody) {
   if (!pkg) throw new HttpError(400, "Unknown package");
 
   const duration = Number(pkg.duration_minutes);
-  const start = body.time ? parseTimeToMinutes(body.time) : null;
-  if (body.time && start === null) throw new HttpError(400, "Time must be HH:mm");
-  if (start !== null) {
-    if (start < settings.openMinutes || start + duration > settings.closeMinutes) {
-      throw new HttpError(400, `That time is outside studio hours (${settings.openTime}–${settings.closeTime})`);
-    }
-    const free = await slotIsFree(body.date!, start, duration, settings.sessionBufferMinutes);
-    if (!free) throw new HttpError(409, "That time is no longer available");
+  if (!body.time) throw new HttpError(400, "A shoot time is required");
+  const start = parseTimeToMinutes(body.time);
+  if (start === null) throw new HttpError(400, "Time must be HH:mm");
+  if (start < settings.openMinutes || start + duration > settings.closeMinutes) {
+    throw new HttpError(400, `That time is outside studio hours (${settings.openTime}–${settings.closeTime})`);
   }
 
   const names = (body.attendees ?? [])
@@ -242,6 +240,17 @@ export async function createPublicBooking(body: PublicBookingBody) {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    // Serialize capacity checks: empty-day SELECT FOR UPDATE locks no booking rows.
+    await connection.query("SELECT id FROM studio_settings WHERE id = 1 FOR UPDATE");
+    const free = await slotIsFree(
+      body.date!,
+      start,
+      duration,
+      settings.sessionBufferMinutes,
+      connection,
+    );
+    if (!free) throw new HttpError(409, "That time is no longer available");
+
     await connection.query(
       "INSERT INTO clients (id, full_name, email, phone, notes) VALUES (?, ?, ?, ?, ?)",
       [clientId, customer.fullName.trim(), customer.email.trim(), customer.phone.trim(), customer.notes?.trim() || null],
@@ -306,13 +315,26 @@ export async function createPublicBooking(body: PublicBookingBody) {
     ? `${formatShootDate(body.date!, settings.timezone)} at ${body.time}`
     : formatShootDate(body.date!, settings.timezone);
   const bank = bankDetails();
+  const proofParams = new URLSearchParams({
+    ref: reference,
+    token: upload.token,
+    due: proofDue.toISOString(),
+    deposit: String(deposit),
+  });
+  if (body.date) proofParams.set("date", body.date);
+  if (body.time) proofParams.set("time", body.time);
+  if (body.packageId) proofParams.set("package", body.packageId);
+  proofParams.set("email", "1");
+  const proofUploadUrl = `${env.publicSiteUrl}/booking/success?${proofParams.toString()}`;
   const subject = `We received your booking ${reference} — please pay the deposit`;
   const text = [
     `Hello ${customer.fullName.trim()},`,
     "",
-    "We have received your booking request. Please proceed with paying the 50% deposit by EFT and upload your proof of payment on the booking page within 15 minutes.",
+    "We have received your booking request. Please proceed with paying the 50% deposit by EFT and upload your proof of payment within 15 minutes.",
     "",
     "If the proof is not uploaded in time, the booking will not go through and this time will be released.",
+    "",
+    `Upload proof here: ${proofUploadUrl}`,
     "",
     `Reference: ${reference}`,
     `Package: ${String(pkg.name)}`,
@@ -395,9 +417,10 @@ async function slotIsFree(
   start: number,
   duration: number,
   bufferMinutes: number,
+  connection?: PoolConnection,
 ): Promise<boolean> {
   const capacity = await studioCapacity();
-  const overlaps = await overlappingCount(date, start, duration, bufferMinutes);
+  const overlaps = await overlappingCount(date, start, duration, bufferMinutes, connection);
   return overlaps < capacity;
 }
 
@@ -410,8 +433,10 @@ async function overlappingCount(
   start: number,
   duration: number,
   bufferMinutes?: number,
+  connection?: PoolConnection,
 ): Promise<number> {
-  const [rows] = await pool.query<RowDataPacket[]>(
+  const executor = connection ?? pool;
+  const [rows] = await executor.query<RowDataPacket[]>(
     `SELECT TIME_FORMAT(shoot_time, '%H:%i') AS shootTime, duration_minutes AS durationMinutes, buffer_minutes AS bufferMinutes
      FROM bookings
      WHERE shoot_date = ? AND shoot_time IS NOT NULL AND status NOT IN ('cancelled', 'rejected', 'expired')`,
