@@ -8,6 +8,13 @@ import routes from "./routes";
 
 const app = express();
 
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("X-Frame-Options", "DENY");
+  next();
+});
 app.use(
   cors({
     origin: env.corsOrigins,
@@ -19,11 +26,10 @@ app.get("/health", async (_req, res) => {
   try {
     const database = (await pingDatabase()) ? "connected" : "unreachable";
     res.json({ status: "ok", database });
-  } catch (error) {
+  } catch {
     res.status(503).json({
       status: "degraded",
       database: "disconnected",
-      error: error instanceof Error ? error.message : "Unknown database error",
     });
   }
 });

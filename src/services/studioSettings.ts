@@ -46,7 +46,7 @@ const DEFAULTS = {
   openTime: "08:00",
   closeTime: "17:00",
   timezone: "Africa/Johannesburg",
-  sessionBufferMinutes: 15,
+  sessionBufferMinutes: 5,
   maxFreeAttendees: 4,
 };
 
@@ -139,9 +139,9 @@ export async function ensureStudioSettings(): Promise<void> {
   if (rows[0]) {
     if (!legacyScheduleAdjusted) {
       legacyScheduleAdjusted = true;
-      // Align live DB with the published 15-minute studio reset.
+      // Studio turnaround buffer is 5 minutes between sessions.
       await pool.query(
-        "UPDATE studio_settings SET session_buffer_minutes = 15 WHERE id = 1 AND session_buffer_minutes = 5",
+        "UPDATE studio_settings SET session_buffer_minutes = 5 WHERE id = 1 AND session_buffer_minutes = 15",
       );
       // Studio is closed Mondays (was Sunday).
       await pool.query(

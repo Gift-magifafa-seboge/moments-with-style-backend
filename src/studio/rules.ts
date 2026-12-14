@@ -1,7 +1,7 @@
 export const STUDIO_TIMEZONE = "Africa/Johannesburg";
 export const STUDIO_OPEN_MINUTES = 8 * 60;
 export const STUDIO_CLOSE_MINUTES = 17 * 60;
-export const SESSION_BUFFER_MINUTES = 15;
+export const SESSION_BUFFER_MINUTES = 5;
 export const MAX_FREE_ATTENDEES = 4;
 
 export function todayInTimezone(timezone: string): string {

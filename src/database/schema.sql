@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   shoot_date DATE NOT NULL,
   shoot_time TIME NULL,
   duration_minutes INT NOT NULL,
-  buffer_minutes INT NOT NULL DEFAULT 15,
+  buffer_minutes INT NOT NULL DEFAULT 5,
   status ENUM(
     'pending_approval',
     'awaiting_deposit',
