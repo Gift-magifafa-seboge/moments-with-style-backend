@@ -23,6 +23,7 @@ export function readBearerToken(header: string | undefined): string | null {
   return match?.[1] ?? null;
 }
 
+/** Create auth tables only — never seeds credentials. */
 export async function ensureAuthSchema(): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS admins (
@@ -44,15 +45,56 @@ export async function ensureAuthSchema(): Promise<void> {
       CONSTRAINT fk_admin_sessions_admin FOREIGN KEY (admin_id) REFERENCES admins(id)
     )
   `);
+}
 
+function assertStrongSeedPassword(password: string): void {
+  if (password.length < 12) {
+    throw new Error(
+      "ADMIN_SEED_PASSWORD must be at least 12 characters when seeding an admin.",
+    );
+  }
+  if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+    throw new Error(
+      "ADMIN_SEED_PASSWORD must include letters and numbers when seeding an admin.",
+    );
+  }
+  const blocked = new Set([
+    "studioadmin123",
+    "admin123",
+    "password",
+    "password123",
+    "changeme",
+  ]);
+  if (blocked.has(password.toLowerCase())) {
+    throw new Error(
+      "ADMIN_SEED_PASSWORD is too weak. Set a unique strong password in the environment.",
+    );
+  }
+}
+
+/**
+ * Seed the first admin only when the table is empty.
+ * Requires an explicit strong ADMIN_SEED_PASSWORD — never called from login.
+ */
+export async function seedAdminIfEmpty(): Promise<boolean> {
+  await ensureAuthSchema();
   const [rows] = await pool.query<RowDataPacket[]>("SELECT COUNT(*) AS total FROM admins");
-  if (Number(rows[0]?.total ?? 0) > 0) return;
+  if (Number(rows[0]?.total ?? 0) > 0) return false;
+
+  const password = env.auth.seedPassword;
+  if (!password) {
+    throw new Error(
+      "No studio admin exists and ADMIN_SEED_PASSWORD is not set. Set a strong ADMIN_SEED_PASSWORD, then run migrate/seed.",
+    );
+  }
+  assertStrongSeedPassword(password);
 
   await pool.query(
     "INSERT INTO admins (id, email, password_hash, name) VALUES (?, ?, ?, ?)",
-    [randomUUID(), env.auth.seedEmail, await hashPassword(env.auth.seedPassword), env.auth.seedName],
+    [randomUUID(), env.auth.seedEmail, await hashPassword(password), env.auth.seedName],
   );
   console.log(`Seeded studio admin ${env.auth.seedEmail}`);
+  return true;
 }
 
 export async function loginAdmin(email: string, password: string): Promise<{
@@ -64,6 +106,8 @@ export async function loginAdmin(email: string, password: string): Promise<{
   if (!normalized || !password) {
     throw new HttpError(400, "Email and password are required");
   }
+
+  await ensureAuthSchema();
 
   const [rows] = await pool.query<AdminRow[]>(
     "SELECT id, email, name, password_hash AS passwordHash FROM admins WHERE email = ? LIMIT 1",

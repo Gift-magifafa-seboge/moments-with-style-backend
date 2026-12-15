@@ -11,9 +11,13 @@ export const pool = mysql.createPool({
   connectionLimit: 10,
   dateStrings: true,
   allowPublicKeyRetrieval: true,
-  ssl: {
-  rejectUnauthorized: false,
-},
+  ...(env.dbSsl.enabled
+    ? {
+        ssl: {
+          rejectUnauthorized: env.dbSsl.rejectUnauthorized,
+        },
+      }
+    : {}),
 });
 
 export async function pingDatabase(): Promise<boolean> {

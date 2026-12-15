@@ -9,6 +9,8 @@ import routes from "./routes";
 const app = express();
 
 app.disable("x-powered-by");
+/** Trust one proxy hop (Vercel) so req.ip is the platform client IP. */
+app.set("trust proxy", 1);
 app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");

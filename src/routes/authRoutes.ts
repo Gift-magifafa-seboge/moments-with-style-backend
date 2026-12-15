@@ -21,7 +21,7 @@ router.post(
     message: "Too many sign-in attempts. Please wait a few minutes and try again.",
   }),
   asyncHandler(async (req, res) => {
-    // Seed admin if the table was emptied (redeploy alone does not seed).
+    // Tables only — never auto-seed credentials on login.
     await ensureAuthSchema();
     const email = typeof req.body?.email === "string" ? req.body.email : "";
     const password = typeof req.body?.password === "string" ? req.body.password : "";

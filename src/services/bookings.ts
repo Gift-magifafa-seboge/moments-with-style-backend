@@ -318,7 +318,6 @@ export async function createPublicBooking(body: PublicBookingBody) {
   const bank = bankDetails();
   const proofParams = new URLSearchParams({
     ref: reference,
-    token: upload.token,
     due: proofDue.toISOString(),
     deposit: String(deposit),
   });
@@ -326,7 +325,8 @@ export async function createPublicBooking(body: PublicBookingBody) {
   if (body.time) proofParams.set("time", body.time);
   if (body.packageId) proofParams.set("package", body.packageId);
   proofParams.set("email", "1");
-  const proofUploadUrl = `${env.publicSiteUrl}/booking/success?${proofParams.toString()}`;
+  // Token stays in the URL hash so it is not leaked via Referer query strings.
+  const proofUploadUrl = `${env.publicSiteUrl}/booking/success?${proofParams.toString()}#token=${encodeURIComponent(upload.token)}`;
   const subject = `We received your booking ${reference} — please pay the deposit`;
   const text = [
     `Hello ${customer.fullName.trim()},`,

@@ -3,10 +3,15 @@ import path from "node:path";
 import mysql from "mysql2/promise";
 import { pool } from "../config/database";
 import { env } from "../config/env";
-import { ensureAuthSchema } from "../services/adminAuth";
+import { seedAdminIfEmpty } from "../services/adminAuth";
 import { ensureNotificationSchema } from "../services/notifications";
 import { ensureProofSchema } from "../services/paymentProof";
 import { ensureStudioSettings } from "../services/studioSettings";
+
+function mysqlSslOption() {
+  if (!env.dbSsl.enabled) return undefined;
+  return { rejectUnauthorized: env.dbSsl.rejectUnauthorized };
+}
 
 async function migrate(): Promise<void> {
   const connection = await mysql.createConnection({
@@ -14,8 +19,8 @@ async function migrate(): Promise<void> {
     port: env.db.port,
     user: env.db.user,
     password: env.db.password,
-   multipleStatements: true,
-    ssl: {rejectUnauthorized: false},
+    multipleStatements: true,
+    ssl: mysqlSslOption(),
   });
 
   await connection.query(
@@ -27,7 +32,7 @@ async function migrate(): Promise<void> {
   const schema = fs.readFileSync(schemaPath, "utf8");
   await connection.query(schema);
   await connection.end();
-  await ensureAuthSchema();
+  await seedAdminIfEmpty();
   await ensureNotificationSchema();
   await ensureStudioSettings();
   await ensureProofSchema();
