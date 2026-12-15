@@ -14,6 +14,7 @@ import {
   proofSummary,
 } from "./paymentProof";
 import { markDepositReceived } from "./payments";
+import { notifyStudioInbox, studioDashboardUrl } from "./studioAlerts";
 import { getStudioSettings } from "./studioSettings";
 import {
   depositAmount,
@@ -389,6 +390,38 @@ export async function createPublicBooking(body: PublicBookingBody) {
       error: reason,
     });
   }
+
+  const studioSubject = `New booking request ${reference}`;
+  const studioText = [
+    "A new booking request was submitted on the website.",
+    "",
+    `Reference: ${reference}`,
+    `Client: ${customer.fullName.trim()}`,
+    `Email: ${customer.email.trim()}`,
+    `Phone: ${customer.phone.trim()}`,
+    `Package: ${String(pkg.name)}`,
+    `Session: ${when}`,
+    `Deposit due: ${formatZar(deposit)}`,
+    customer.notes?.trim() ? `Notes: ${customer.notes.trim()}` : null,
+    "",
+    "Review and manage this booking in the studio dashboard:",
+    studioDashboardUrl(),
+    "",
+    "Reply to this email to respond directly to the client.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  await notifyStudioInbox({
+    bookingId,
+    reference,
+    kind: "booking_new_request",
+    subject: studioSubject,
+    text: studioText,
+    customerName: customer.fullName.trim(),
+    customerEmail: customer.email.trim(),
+    customerPhone: customer.phone.trim(),
+  });
 
   return {
     ok: true,

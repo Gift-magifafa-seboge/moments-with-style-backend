@@ -4,6 +4,7 @@ import { pool } from "../config/database";
 import { HttpError } from "../http/errors";
 import { sendEmail } from "./mailer";
 import { recordOutboundNotification } from "./notifications";
+import { notifyStudioInbox, studioDashboardUrl } from "./studioAlerts";
 import { getStudioSettings } from "./studioSettings";
 
 function formatZar(amount: number): string {
@@ -437,6 +438,34 @@ export async function savePaymentProof(input: {
       error: reason,
     });
   }
+
+  const studioSubject = `Deposit proof uploaded for ${String(row.reference)}`;
+  const studioText = [
+    "A client uploaded deposit proof of payment.",
+    "",
+    `Reference: ${String(row.reference)}`,
+    `Client: ${String(row.customerName)}`,
+    `Email: ${String(row.customerEmail)}`,
+    `Phone: ${String(row.customerPhone)}`,
+    `Deposit: ${formatZar(Number(row.depositAmount))}`,
+    `File: ${safeName} (${input.mimeType})`,
+    "",
+    "Open the studio dashboard to review the proof and approve or reject the booking:",
+    studioDashboardUrl(),
+    "",
+    "Reply to this email to respond directly to the client.",
+  ].join("\n");
+
+  await notifyStudioInbox({
+    bookingId: String(row.bookingId),
+    reference: String(row.reference),
+    kind: "payment_proof_submitted",
+    subject: studioSubject,
+    text: studioText,
+    customerName: String(row.customerName),
+    customerEmail: String(row.customerEmail),
+    customerPhone: String(row.customerPhone),
+  });
 
   return {
     ok: true,
