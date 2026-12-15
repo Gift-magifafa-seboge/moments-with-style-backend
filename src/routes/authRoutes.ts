@@ -2,7 +2,13 @@ import { Router } from "express";
 import { asyncHandler } from "../http/asyncHandler";
 import { HttpError } from "../http/errors";
 import { rateLimit } from "../middleware/rateLimit";
-import { adminFromToken, loginAdmin, logoutAdmin, readBearerToken } from "../services/adminAuth";
+import {
+  adminFromToken,
+  ensureAuthSchema,
+  loginAdmin,
+  logoutAdmin,
+  readBearerToken,
+} from "../services/adminAuth";
 
 const router = Router();
 
@@ -15,6 +21,8 @@ router.post(
     message: "Too many sign-in attempts. Please wait a few minutes and try again.",
   }),
   asyncHandler(async (req, res) => {
+    // Seed admin if the table was emptied (redeploy alone does not seed).
+    await ensureAuthSchema();
     const email = typeof req.body?.email === "string" ? req.body.email : "";
     const password = typeof req.body?.password === "string" ? req.body.password : "";
     res.json(await loginAdmin(email, password));
