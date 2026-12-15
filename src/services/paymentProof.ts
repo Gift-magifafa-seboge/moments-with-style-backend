@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import type { RowDataPacket } from "mysql2";
+import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { pool } from "../config/database";
 import { HttpError } from "../http/errors";
 import { sendEmail } from "./mailer";
@@ -149,40 +149,69 @@ async function notifyHoldExpired(row: ExpirableHold, studioName: string): Promis
 
 export async function expireUnpaidHolds(): Promise<number> {
   await ensureProofSchema();
-  const [rows] = await pool.query<ExpirableHold[]>(
-    `SELECT b.id, b.reference, b.deposit_amount AS depositAmount,
-            c.full_name AS customerName, c.email AS customerEmail, c.phone AS customerPhone
-     FROM bookings b
-     JOIN clients c ON c.id = b.client_id
-     JOIN payments p ON p.booking_id = b.id AND p.payment_type = 'deposit'
-     LEFT JOIN payment_proofs pp ON pp.payment_id = p.id
-     WHERE b.status = 'pending_approval'
-       AND p.proof_due_at IS NOT NULL
-       AND p.proof_due_at < UTC_TIMESTAMP()
-       AND pp.id IS NULL`,
-  );
-  if (!rows.length) return 0;
-
-  const ids = rows.map((row) => row.id);
-  await pool.query(`UPDATE bookings SET status = 'expired' WHERE id IN (?)`, [ids]);
-  await pool.query(
-    `UPDATE payments
-     SET record_status = 'rejected'
-     WHERE booking_id IN (?)
-       AND payment_type = 'deposit'
-       AND record_status = 'pending'`,
-    [ids],
-  );
-
-  const settings = await getStudioSettings();
-  for (const row of rows) {
-    await pool.query(
-      "INSERT INTO booking_activity (id, booking_id, label) VALUES (?, ?, ?)",
-      [randomUUID(), row.id, "Booking expired — deposit proof not uploaded in time"],
+  const connection = await pool.getConnection();
+  const expiredRows: ExpirableHold[] = [];
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query<ExpirableHold[]>(
+      `SELECT b.id, b.reference, b.deposit_amount AS depositAmount,
+              c.full_name AS customerName, c.email AS customerEmail, c.phone AS customerPhone
+       FROM bookings b
+       JOIN clients c ON c.id = b.client_id
+       JOIN payments p ON p.booking_id = b.id AND p.payment_type = 'deposit'
+       LEFT JOIN payment_proofs pp ON pp.payment_id = p.id
+       WHERE b.status = 'pending_approval'
+         AND p.proof_due_at IS NOT NULL
+         AND p.proof_due_at < UTC_TIMESTAMP()
+         AND pp.id IS NULL
+       FOR UPDATE`,
     );
+
+    for (const row of rows) {
+      const [result] = await connection.query<ResultSetHeader>(
+        `UPDATE bookings b
+         SET b.status = 'expired'
+         WHERE b.id = ?
+           AND b.status = 'pending_approval'
+           AND NOT EXISTS (
+             SELECT 1
+             FROM payments p
+             JOIN payment_proofs pp ON pp.payment_id = p.id
+             WHERE p.booking_id = b.id AND p.payment_type = 'deposit'
+           )`,
+        [row.id],
+      );
+      if (result.affectedRows === 0) continue;
+
+      await connection.query(
+        `UPDATE payments
+         SET record_status = 'rejected'
+         WHERE booking_id = ?
+           AND payment_type = 'deposit'
+           AND record_status = 'pending'`,
+        [row.id],
+      );
+      await connection.query(
+        "INSERT INTO booking_activity (id, booking_id, label) VALUES (?, ?, ?)",
+        [randomUUID(), row.id, "Booking expired — deposit proof not uploaded in time"],
+      );
+      expiredRows.push(row);
+    }
+
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  if (!expiredRows.length) return 0;
+  const settings = await getStudioSettings();
+  for (const row of expiredRows) {
     await notifyHoldExpired(row, settings.studioName);
   }
-  return rows.length;
+  return expiredRows.length;
 }
 
 export async function releaseExpiredHold(input: {
@@ -244,9 +273,27 @@ export async function releaseExpiredHold(input: {
     };
   }
 
-  await pool.query("UPDATE bookings SET status = 'expired' WHERE id = ? AND status = 'pending_approval'", [
-    row.id,
-  ]);
+  const [expireResult] = await pool.query<ResultSetHeader>(
+    `UPDATE bookings b
+     SET b.status = 'expired'
+     WHERE b.id = ?
+       AND b.status = 'pending_approval'
+       AND NOT EXISTS (
+         SELECT 1
+         FROM payments p
+         JOIN payment_proofs pp ON pp.payment_id = p.id
+         WHERE p.booking_id = b.id AND p.payment_type = 'deposit'
+       )`,
+    [row.id],
+  );
+  if (expireResult.affectedRows === 0) {
+    return {
+      ok: true,
+      expired: false,
+      message: "Proof of payment is already uploaded.",
+    };
+  }
+
   await pool.query(
     `UPDATE payments
      SET record_status = 'rejected'
@@ -332,7 +379,6 @@ export async function savePaymentProof(input: {
   dataBase64: string;
 }): Promise<{ ok: true; message: string }> {
   await ensureProofSchema();
-  await expireUnpaidHolds();
   const token = input.token.trim();
   if (!token) throw new HttpError(400, "Upload token is required");
   if (!ALLOWED_MIME.has(input.mimeType)) {
@@ -343,78 +389,131 @@ export async function savePaymentProof(input: {
     throw new HttpError(400, "The proof must be a file under 2 MB.");
   }
   const hash = createHash("sha256").update(token).digest("hex");
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT p.id AS paymentId, p.proof_due_at AS proofDueAt, p.upload_token_hash AS tokenHash,
-            b.id AS bookingId, b.reference, b.status, b.deposit_amount AS depositAmount,
-            c.full_name AS customerName, c.email AS customerEmail, c.phone AS customerPhone,
-            pp.id AS proofId
-     FROM payments p
-     JOIN bookings b ON b.id = p.booking_id
-     JOIN clients c ON c.id = b.client_id
-     LEFT JOIN payment_proofs pp ON pp.payment_id = p.id
-     WHERE b.reference = ? AND p.payment_type = 'deposit'
-     LIMIT 1`,
-    [input.reference],
-  );
-  const row = rows[0];
-  if (!row || row.tokenHash !== hash) {
-    throw new HttpError(403, "This upload link is not valid.");
-  }
-  if (row.proofId) throw new HttpError(409, "Proof of payment is already uploaded.");
-  if (row.status === "expired") {
-    throw new HttpError(409, "The 15 minutes have ended and this time has been released.");
-  }
-  if (row.status !== "pending_approval") {
-    throw new HttpError(409, "This booking is no longer waiting for proof of payment.");
-  }
-  const due = row.proofDueAt ? new Date(`${String(row.proofDueAt).replace(" ", "T")}Z`) : null;
-  if (!due || Number.isNaN(due.getTime()) || due.getTime() <= Date.now()) {
-    throw new HttpError(409, "The 15 minutes have ended and this time has been released.");
-  }
   const safeName = input.fileName.replace(/[^\w.\- ]+/g, "").slice(0, 180) || "proof";
-  await pool.query(
-    `INSERT INTO payment_proofs (id, payment_id, file_name, mime_type, size_bytes, file_data)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [randomUUID(), row.paymentId, safeName, input.mimeType, data.length, data],
-  );
-  await pool.query("UPDATE payments SET record_status = 'proof_submitted' WHERE id = ?", [
-    row.paymentId,
-  ]);
-  await pool.query(
-    "INSERT INTO booking_activity (id, booking_id, label) VALUES (?, ?, ?)",
-    [randomUUID(), row.bookingId, "Deposit proof uploaded"],
-  );
+
+  type LockedProofRow = RowDataPacket & {
+    paymentId: string;
+    proofDueAt: string | null;
+    tokenHash: string | null;
+    bookingId: string;
+    reference: string;
+    status: string;
+    depositAmount: number;
+    customerName: string;
+    customerEmail: string;
+    customerPhone: string;
+    proofId: string | null;
+  };
+
+  const connection = await pool.getConnection();
+  let locked: LockedProofRow | null = null;
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query<LockedProofRow[]>(
+      `SELECT p.id AS paymentId, p.proof_due_at AS proofDueAt, p.upload_token_hash AS tokenHash,
+              b.id AS bookingId, b.reference, b.status, b.deposit_amount AS depositAmount,
+              c.full_name AS customerName, c.email AS customerEmail, c.phone AS customerPhone,
+              pp.id AS proofId
+       FROM payments p
+       JOIN bookings b ON b.id = p.booking_id
+       JOIN clients c ON c.id = b.client_id
+       LEFT JOIN payment_proofs pp ON pp.payment_id = p.id
+       WHERE b.reference = ? AND p.payment_type = 'deposit'
+       LIMIT 1
+       FOR UPDATE`,
+      [input.reference],
+    );
+    const row = rows[0];
+    if (!row || row.tokenHash !== hash) {
+      throw new HttpError(403, "This upload link is not valid.");
+    }
+    if (row.proofId) throw new HttpError(409, "Proof of payment is already uploaded.");
+    if (row.status === "expired") {
+      throw new HttpError(409, "The 15 minutes have ended and this time has been released.");
+    }
+    if (row.status !== "pending_approval") {
+      throw new HttpError(409, "This booking is no longer waiting for proof of payment.");
+    }
+    const due = row.proofDueAt
+      ? new Date(`${String(row.proofDueAt).replace(" ", "T")}Z`)
+      : null;
+    if (!due || Number.isNaN(due.getTime()) || due.getTime() <= Date.now()) {
+      await connection.query(
+        `UPDATE bookings b
+         SET b.status = 'expired'
+         WHERE b.id = ? AND b.status = 'pending_approval'`,
+        [row.bookingId],
+      );
+      await connection.query(
+        `UPDATE payments
+         SET record_status = 'rejected'
+         WHERE booking_id = ? AND payment_type = 'deposit' AND record_status = 'pending'`,
+        [row.bookingId],
+      );
+      await connection.commit();
+      throw new HttpError(409, "The 15 minutes have ended and this time has been released.");
+    }
+
+    await connection.query(
+      `INSERT INTO payment_proofs (id, payment_id, file_name, mime_type, size_bytes, file_data)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [randomUUID(), row.paymentId, safeName, input.mimeType, data.length, data],
+    );
+    await connection.query(
+      "UPDATE payments SET record_status = 'proof_submitted' WHERE id = ?",
+      [row.paymentId],
+    );
+    await connection.query(
+      "INSERT INTO booking_activity (id, booking_id, label) VALUES (?, ?, ?)",
+      [randomUUID(), row.bookingId, "Deposit proof uploaded"],
+    );
+    await connection.commit();
+    locked = row;
+  } catch (error) {
+    try {
+      await connection.rollback();
+    } catch {
+      /* already committed or closed */
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  if (!locked) {
+    throw new HttpError(500, "Proof upload could not be completed.");
+  }
 
   const settings = await getStudioSettings();
-  const subject = `We received your deposit proof for ${String(row.reference)}`;
+  const subject = `We received your deposit proof for ${String(locked.reference)}`;
   const text = [
-    `Hello ${String(row.customerName)},`,
+    `Hello ${String(locked.customerName)},`,
     "",
     "Thank you — we have received your deposit proof of payment. Our team will review it and get back to you by email once the review is complete.",
     "",
-    `Reference: ${String(row.reference)}`,
-    `Deposit: ${formatZar(Number(row.depositAmount))}`,
+    `Reference: ${String(locked.reference)}`,
+    `Deposit: ${formatZar(Number(locked.depositAmount))}`,
     "",
     settings.studioName,
   ].join("\n");
 
   try {
     await sendEmail({
-      to: String(row.customerEmail),
-      toName: String(row.customerName),
+      to: String(locked.customerEmail),
+      toName: String(locked.customerName),
       subject,
       text,
     });
     await recordOutboundNotification({
-      bookingId: String(row.bookingId),
+      bookingId: String(locked.bookingId),
       title: "Deposit proof received email sent",
-      message: `Proof confirmation email sent to ${String(row.customerEmail)} for ${String(row.reference)}.`,
+      message: `Proof confirmation email sent to ${String(locked.customerEmail)} for ${String(locked.reference)}.`,
       type: "payment_proof_submitted",
       category: "payment",
       channel: "email",
-      recipientName: String(row.customerName),
-      recipientEmail: String(row.customerEmail),
-      recipientPhone: String(row.customerPhone),
+      recipientName: String(locked.customerName),
+      recipientEmail: String(locked.customerEmail),
+      recipientPhone: String(locked.customerPhone),
       subject,
       outboundBody: text,
       sent: true,
@@ -423,15 +522,15 @@ export async function savePaymentProof(input: {
   } catch (error) {
     const reason = error instanceof Error ? error.message : "Unknown email error";
     await recordOutboundNotification({
-      bookingId: String(row.bookingId),
+      bookingId: String(locked.bookingId),
       title: "Deposit proof received email failed",
       message: `Proof confirmation email could not be sent. ${reason}`,
       type: "payment_proof_submitted",
       category: "payment",
       channel: "email",
-      recipientName: String(row.customerName),
-      recipientEmail: String(row.customerEmail),
-      recipientPhone: String(row.customerPhone),
+      recipientName: String(locked.customerName),
+      recipientEmail: String(locked.customerEmail),
+      recipientPhone: String(locked.customerPhone),
       subject,
       outboundBody: text,
       sent: false,
@@ -439,15 +538,15 @@ export async function savePaymentProof(input: {
     });
   }
 
-  const studioSubject = `Deposit proof uploaded for ${String(row.reference)}`;
+  const studioSubject = `Deposit proof uploaded for ${String(locked.reference)}`;
   const studioText = [
     "A client uploaded deposit proof of payment.",
     "",
-    `Reference: ${String(row.reference)}`,
-    `Client: ${String(row.customerName)}`,
-    `Email: ${String(row.customerEmail)}`,
-    `Phone: ${String(row.customerPhone)}`,
-    `Deposit: ${formatZar(Number(row.depositAmount))}`,
+    `Reference: ${String(locked.reference)}`,
+    `Client: ${String(locked.customerName)}`,
+    `Email: ${String(locked.customerEmail)}`,
+    `Phone: ${String(locked.customerPhone)}`,
+    `Deposit: ${formatZar(Number(locked.depositAmount))}`,
     `File: ${safeName} (${input.mimeType})`,
     "",
     "Open the studio dashboard to review the proof and approve or reject the booking:",
@@ -457,14 +556,14 @@ export async function savePaymentProof(input: {
   ].join("\n");
 
   await notifyStudioInbox({
-    bookingId: String(row.bookingId),
-    reference: String(row.reference),
+    bookingId: String(locked.bookingId),
+    reference: String(locked.reference),
     kind: "payment_proof_submitted",
     subject: studioSubject,
     text: studioText,
-    customerName: String(row.customerName),
-    customerEmail: String(row.customerEmail),
-    customerPhone: String(row.customerPhone),
+    customerName: String(locked.customerName),
+    customerEmail: String(locked.customerEmail),
+    customerPhone: String(locked.customerPhone),
   });
 
   return {

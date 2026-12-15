@@ -48,9 +48,15 @@ export const env = {
   },
   auth: {
     tokenTtlSeconds: Math.max(60, Number(process.env.AUTH_TOKEN_TTL_HOURS ?? 12) * 60 * 60),
-    seedEmail: (process.env.ADMIN_SEED_EMAIL?.trim() || "admin@momentswithstyle.local").toLowerCase(),
+    seedEmail: (process.env.ADMIN_SEED_EMAIL?.trim() || "admin@momentswithstylesanou.co.za").toLowerCase(),
     seedName: process.env.ADMIN_SEED_NAME?.trim() || "Studio Admin",
-    seedPassword: process.env.ADMIN_SEED_PASSWORD?.trim() || "StudioAdmin123",
+    /** Empty by default — seeding requires an explicit strong ADMIN_SEED_PASSWORD. */
+    seedPassword: process.env.ADMIN_SEED_PASSWORD?.trim() || "",
+  },
+  dbSsl: {
+    enabled: process.env.DB_SSL !== "0",
+    /** Set DB_SSL_REJECT_UNAUTHORIZED=0 only for managed hosts that need it. */
+    rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== "0",
   },
   bank: {
     name: process.env.BANK_NAME?.trim() || "Capitec Bank",
