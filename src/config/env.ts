@@ -20,14 +20,15 @@ export const env = {
           .map((origin) => origin.trim())
           .filter(Boolean),
         "https://moments-with-style-frontend.vercel.app",
+        "https://momentswithstylesanou.co.za",
+        "https://www.momentswithstylesanou.co.za",
       ],
     ),
   ),
   /** Public website origin used in customer emails (proof upload links). */
   publicSiteUrl: (
     process.env.PUBLIC_SITE_URL?.trim() ||
-    process.env.CORS_ORIGIN?.split(",")[0]?.trim() ||
-    "https://moments-with-style-frontend.vercel.app"
+    "https://momentswithstylesanou.co.za"
   ).replace(/\/$/, ""),
   db: {
     host: required("DB_HOST", "localhost"),
