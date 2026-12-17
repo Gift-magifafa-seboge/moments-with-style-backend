@@ -24,7 +24,7 @@ ADMIN_SEED_EMAIL=admin@momentswithstylesanou.co.za
 ADMIN_SEED_PASSWORD=<your-strong-password>
 ```
 
-For managed MySQL (e.g. Railway) that needs relaxed TLS cert checks, set `DB_SSL_REJECT_UNAUTHORIZED=0`.
+Railway MySQL uses a certificate Node does not trust by default, so TLS verification stays off unless `DB_SSL_REJECT_UNAUTHORIZED=1`. Turning verification on without a trusted cert disconnects the API and time slots return an error.
 
 ## Run
 
