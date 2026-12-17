@@ -55,8 +55,11 @@ export const env = {
   },
   dbSsl: {
     enabled: process.env.DB_SSL !== "0",
-    /** Set DB_SSL_REJECT_UNAUTHORIZED=0 only for managed hosts that need it. */
-    rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== "0",
+    /**
+     * Railway’s MySQL cert chain is not trusted by Node by default.
+     * Strict verification is opt-in: DB_SSL_REJECT_UNAUTHORIZED=1
+     */
+    rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED === "1",
   },
   bank: {
     name: process.env.BANK_NAME?.trim() || "Capitec Bank",
